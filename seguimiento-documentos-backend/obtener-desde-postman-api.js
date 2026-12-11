@@ -3,6 +3,12 @@ const fs = require('fs');
 const path = require('path');
 
 const POSTMAN_API_KEY = process.env.POSTMAN_API_KEY;
+// Token de sesión de SEGEX: se lee del entorno, nunca se escribe en el código.
+const SEGEX_TOKEN = process.env.SEGEX_TOKEN;
+if (!SEGEX_TOKEN) {
+  console.log('❌ SEGEX_TOKEN no definido en el entorno (.env)');
+  process.exit(1);
+}
 
 if (!POSTMAN_API_KEY) {
   console.log('❌ POSTMAN_API_KEY no encontrada en .env');
@@ -170,7 +176,7 @@ async function importarABD(datos) {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'Authorization': 'Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJodHRwOi8vc2NoZW1hcy54bWxzb2FwLm9yZy93cy8yMDA1LzA1L2lkZW50aXR5L2NsYWltcy9uYW1lIjoicHJlbWdpZm8iLCJleHAiOjE3OTAzMTIzOTksImlzcyI6IlNJU0dFRElzc3VlciIsImF1ZCI6IlNJU0dFREF1ZGllbmNlIn0.9RFhp_68N9cFgBbUj199wxQlxjmtyAPexr4CZggmJj4',
+            'Authorization': `Bearer ${SEGEX_TOKEN}`,
           },
           body: JSON.stringify(expedientes[i]),
         });

@@ -1,11 +1,15 @@
 const express = require('express');
 const sisgedController = require('../controllers/sisgedController');
 const sisgedTokenController = require('../controllers/sisgedTokenController');
-const { authenticateToken, isAdmin } = require('../middleware/auth');
+const { authenticateToken, isAdmin, isSecretariaOrAbove } = require('../middleware/auth');
 const multer = require('multer');
 const subirZip = multer({ storage: multer.memoryStorage(), limits: { fileSize: 300 * 1024 * 1024 } });
 
 const router = express.Router();
+
+// En producción las rutas de prueba no existen.
+const soloNoProduccion = (req, res, next) =>
+  process.env.NODE_ENV === 'production' ? res.status(404).json({ mensaje: 'No encontrado' }) : next();
 
 /**
  * @swagger
@@ -69,7 +73,7 @@ router.get('/trazabilidad', authenticateToken, sisgedController.getTrazabilidad)
  *       200:
  *         description: Mock test data
  */
-router.get('/test', sisgedController.getTestData);
+router.get('/test', authenticateToken, isAdmin, soloNoProduccion, sisgedController.getTestData);
 
 /**
  * @swagger
@@ -96,10 +100,10 @@ router.get('/test', sisgedController.getTestData);
  *       400:
  *         description: URL required
  */
-router.post('/proxy', sisgedController.proxyRequest);
+router.post('/proxy', authenticateToken, isSecretariaOrAbove, sisgedController.proxyRequest);
 
 // Test simple POST
-router.post('/test-post', (req, res) => {
+router.post('/test-post', authenticateToken, isAdmin, soloNoProduccion, (req, res) => {
   console.log('[POST TEST]', req.body);
   res.json({ success: true, message: 'POST test works' });
 });
@@ -117,7 +121,8 @@ router.post('/test-post', (req, res) => {
  *       500:
  *         description: Error en sincronización
  */
-router.post('/sincronizar', sisgedController.sincronizar);
+// Requiere sesión. Restringir además por rol queda pendiente de decisión institucional.
+router.post('/sincronizar', authenticateToken, sisgedController.sincronizar);
 
 // Con token: el filtro por destino depende de si quien consulta es admin.
 router.post('/sincronizar-con-parametros', authenticateToken, sisgedController.sincronizarConParametros);
@@ -125,8 +130,12 @@ router.post('/sincronizar-con-parametros', authenticateToken, sisgedController.s
 router.post('/documentos-creados', authenticateToken, isAdmin, sisgedController.documentosCreados);
 // Descarga masiva de PDF (ZIP) de los documentos elegidos: solo gestores.
 router.post('/documentos-creados/descargar', authenticateToken, isAdmin, sisgedController.descargarDocumentos);
+// Resoluciones y actas de notificación: admin, jefe y secretaria.
+router.post('/documentos-resoluciones', authenticateToken, isSecretariaOrAbove, sisgedController.documentosResoluciones);
+router.post('/documentos-resoluciones/descargar', authenticateToken, isSecretariaOrAbove, sisgedController.descargarDocumentos);
 // Analiza los PDF de un ZIP descargado del reporte y devuelve los datos para el Excel: solo gestores.
 router.post('/analizar-zip', authenticateToken, isAdmin, subirZip.single('archivo'), sisgedController.analizarZip);
+router.get('/analizar-zip/:jobId', authenticateToken, isAdmin, sisgedController.progresoAnalisisZip);
 
 /**
  * @swagger
@@ -141,7 +150,7 @@ router.post('/analizar-zip', authenticateToken, isAdmin, subirZip.single('archiv
  *       500:
  *         description: Error
  */
-router.post('/limpiar-cache', sisgedController.limpiarCache);
+router.post('/limpiar-cache', authenticateToken, isSecretariaOrAbove, sisgedController.limpiarCache);
 
 /**
  * @swagger
@@ -169,7 +178,7 @@ router.post('/limpiar-cache', sisgedController.limpiarCache);
  *       500:
  *         description: Error
  */
-router.post('/sincronizar-postman', sisgedController.sincronizarPostman);
+router.post('/sincronizar-postman', authenticateToken, sisgedController.sincronizarPostman);
 
 // ============== SISGED TOKEN MANAGEMENT ==============
 
@@ -183,7 +192,7 @@ router.post('/sincronizar-postman', sisgedController.sincronizarPostman);
  *       200:
  *         description: Lista de tokens activos
  */
-router.get('/tokens', sisgedTokenController.obtenerTokensActivos);
+router.get('/tokens', authenticateToken, isAdmin, sisgedTokenController.obtenerTokensActivos);
 
 /**
  * @swagger
@@ -213,7 +222,7 @@ router.get('/tokens', sisgedTokenController.obtenerTokensActivos);
  *       400:
  *         description: Datos inválidos
  */
-router.post('/tokens/agregar', sisgedTokenController.agregarToken);
+router.post('/tokens/agregar', authenticateToken, isAdmin, sisgedTokenController.agregarToken);
 
 /**
  * @swagger
@@ -227,7 +236,7 @@ router.post('/tokens/agregar', sisgedTokenController.agregarToken);
  *       404:
  *         description: No hay tokens vigentes
  */
-router.get('/tokens/ultimo-activo', sisgedTokenController.obtenerUltimoTokenActivo);
+router.get('/tokens/ultimo-activo', authenticateToken, isAdmin, sisgedTokenController.obtenerUltimoTokenActivo);
 
 /**
  * @swagger
@@ -243,7 +252,7 @@ router.get('/tokens/ultimo-activo', sisgedTokenController.obtenerUltimoTokenActi
  *       200:
  *         description: Token desactivado
  */
-router.post('/tokens/:id/desactivar', sisgedTokenController.desactivarToken);
+router.post('/tokens/:id/desactivar', authenticateToken, isAdmin, sisgedTokenController.desactivarToken);
 
 /**
  * @swagger
@@ -255,7 +264,7 @@ router.post('/tokens/:id/desactivar', sisgedTokenController.desactivarToken);
  *       200:
  *         description: Historial de tokens
  */
-router.get('/tokens/historial', sisgedTokenController.obtenerHistorialTokens);
+router.get('/tokens/historial', authenticateToken, isAdmin, sisgedTokenController.obtenerHistorialTokens);
 
 /**
  * @swagger
@@ -268,6 +277,6 @@ router.get('/tokens/historial', sisgedTokenController.obtenerHistorialTokens);
  *       200:
  *         description: Info del token actual en uso
  */
-router.get('/tokens/verificar-actual', sisgedTokenController.verificarTokenActual);
+router.get('/tokens/verificar-actual', authenticateToken, isAdmin, sisgedTokenController.verificarTokenActual);
 
 module.exports = router;

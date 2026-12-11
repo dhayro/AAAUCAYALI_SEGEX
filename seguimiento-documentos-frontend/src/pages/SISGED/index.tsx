@@ -3,9 +3,7 @@ import { toast } from "sonner";
 import PageMeta from "@/components/common/PageMeta";
 
 export default function SISGED() {
-  const [token, setToken] = useState(
-    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJodHRwOi8vc2NoZW1hcy54bWxzb2FwLm9yZy93cy8yMDA1LzA1L2lkZW50aXR5L2NsYWltcy9uYW1lIjoicHJlbWdpZm8iLCJleHAiOjE3OTAzMTIzOTksImlzcyI6IlNJU0dFRElzc3VlciIsImF1ZCI6IlNJU0dFREF1ZGllbmNlIn0.9RFhp_68N9cFgBbUj199wxQlxjmtyAPexr4CZggmJj4"
-  );
+  const [token, setToken] = useState("");
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<any>(null);
   const [error, setError] = useState<string | null>(null);
@@ -30,7 +28,8 @@ export default function SISGED() {
       const response = await fetch("http://localhost:3003/api/sisged/proxy", {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${token}`,
+          Authorization: `Bearer ${localStorage.getItem("token") ?? ""}`,
+          "X-Sisged-Token": token,
           "Content-Type": "application/json",
         },
         body: JSON.stringify({ url: SISGED_URL }),

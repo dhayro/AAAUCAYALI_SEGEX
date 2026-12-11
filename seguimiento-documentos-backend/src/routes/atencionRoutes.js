@@ -42,6 +42,8 @@ router.get('/llamadas', authenticateToken, controller.listarLlamadas);
 router.post('/llamadas', authenticateToken, controller.crearLlamada);
 router.get('/llamadas/por-cut/:cut', authenticateToken, controller.llamadasDelCut);
 router.get('/calendario', authenticateToken, controller.calendario);
+router.get('/calendario/vista', authenticateToken, controller.calendarioVista);
+router.get('/calendario/resumen', authenticateToken, controller.calendarioResumen);
 router.get('/llamadas/:id', authenticateToken, controller.obtenerLlamada);
 router.put('/llamadas/:id', authenticateToken, controller.actualizarLlamada);
 router.post('/llamadas/:id/anular', authenticateToken, controller.anularLlamada);

@@ -18,6 +18,8 @@ type Props = {
   onClose: () => void;
   onCambio: () => void;
   soloLectura?: boolean;
+  // En solo lectura, permite únicamente marcar la llamada como respondida o no (el servidor valida el permiso).
+  permitirMarcar?: boolean;
   // Al abrir desde la tabla: entra directo a editar los datos.
   accionInicial?: "editar";
 };
@@ -60,7 +62,7 @@ const COLOR_ANTECEDENTE: Record<string, string> = {
 
 const esPdf = (archivo: any) => (archivo.mimetype || "").includes("pdf") || archivo.nombre_original?.toLowerCase().endsWith(".pdf");
 
-export default function DetalleLlamadaModal({ llamadaId, onClose, onCambio, soloLectura = false, accionInicial }: Props) {
+export default function DetalleLlamadaModal({ llamadaId, onClose, onCambio, soloLectura = false, permitirMarcar = false, accionInicial }: Props) {
   // En solo lectura no se muestra ningún control que cambie la llamada.
   const gestiona = !soloLectura && puedeGestionarAsignaciones();
   const usuarioId = usuarioActualId();
@@ -135,8 +137,14 @@ export default function DetalleLlamadaModal({ llamadaId, onClose, onCambio, solo
   };
 
   // Puede marcar la llamada como respondida o no; con la llamada respondida, sus acciones quedan cerradas.
-  const puedeMarcar = !soloLectura && llamada && (gestiona || llamada.id_responsable === usuarioId);
-  const puedeOperar = puedeMarcar && !llamada?.respondido;
+  // Marcar respondida: gestor, responsable o quien creó la llamada (regla aprobada; el servidor la valida).
+  const puedeMarcar =
+    (!soloLectura || permitirMarcar) &&
+    !!llamada &&
+    (puedeGestionarAsignaciones() || llamada.id_responsable === usuarioId || llamada.id_usuario_creador === usuarioId);
+  // Acciones y archivos: solo gestor o responsable. El creador, por serlo, no opera acciones.
+  const puedeOperar =
+    !soloLectura && !!llamada && (gestiona || llamada.id_responsable === usuarioId) && !llamada.respondido;
 
   // Editar datos: solo mientras la llamada no tenga respuesta ni acciones ejecutadas (el servidor también lo valida).
   const accionesEjecutadas = (llamada?.acciones || []).some((a: any) => a.estado === "EJECUTADO");

@@ -31,7 +31,8 @@ export default function SincronizarSISGED() {
       const response = await fetch(`${BACKEND_URL}/api/sisged/proxy`, {
         method: "POST",
         headers: {
-          "Authorization": `Bearer ${token}`,
+          "Authorization": `Bearer ${localStorage.getItem("token") ?? ""}`,
+          "X-Sisged-Token": token,
           "Content-Type": "application/json",
         },
         body: JSON.stringify({ url: SISGED_URL }),

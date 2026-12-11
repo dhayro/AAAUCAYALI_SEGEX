@@ -1,9 +1,11 @@
-const { Op } = require('sequelize');
+const { Op, fn, col, literal } = require('sequelize');
+const sequelize = require('../config/database');
 const AsignacionExpediente = require('../models/AsignacionExpediente');
 const LlamadaAdministrado = require('../models/LlamadaAdministrado');
 const AccionLlamada = require('../models/AccionLlamada');
 const { resumenPorAsignacion, tiempoRespuestaHoras, ESTADOS, aLima } = require('../services/estadoRespuestaService');
 const { hoyLima, sumarDiasCalendario } = require('../utils/fechas');
+const { DIAS_PROXIMA, SITUACIONES, diasDesde, situacionDe, condicionSituacion } = require('../utils/plazoLlamadas');
 const Usuario = require('../models/Usuario');
 
 const PERFILES_GESTION = ['admin', 'jefe', 'secretaria'];
@@ -148,53 +150,140 @@ exports.resumen = async (req, res) => {
   }
 };
 
-// Llamadas sin respuesta, ordenadas por fecha límite (las vencidas primero). Mismo alcance por perfil.
+const CAMPOS_MONITOR = ['id', 'cut', 'nombre_llamante', 'telefono', 'motivo', 'tipo_atencion', 'fecha_llamada', 'fecha_respuesta'];
+const INCLUDE_RESPONSABLE = [{ model: Usuario, as: 'responsable', attributes: ['id', 'nombre', 'apellido'], required: false }];
+
+const itemMonitor = (l, hoy) => ({
+  id: l.id,
+  cut: l.cut,
+  nombre_llamante: l.nombre_llamante,
+  tipo_atencion: l.tipo_atencion,
+  fecha_llamada: aLima(l.fecha_llamada),
+  fecha_respuesta: l.fecha_respuesta,
+  dias: l.fecha_respuesta ? diasDesde(l.fecha_respuesta, hoy) : null,
+  situacion: situacionDe(l.fecha_respuesta, hoy),
+  responsable: l.get({ plain: true }).responsable,
+});
+
+// Alertas globales: NO dependen de búsqueda ni filtros, para que el aviso sonoro sea igual para todos.
+// Solo llamadas sin respuesta. Los totales son reales; las listas tienen un tope.
+const alertasGlobales = async (hoy) => {
+  const consulta = (situacion, tope) =>
+    LlamadaAdministrado.findAndCountAll({
+      where: { [Op.and]: [{ respondido: false }, condicionSituacion(situacion, hoy)] },
+      attributes: CAMPOS_MONITOR,
+      include: INCLUDE_RESPONSABLE,
+      order: [['fecha_respuesta', 'ASC'], ['id', 'ASC']],
+      limit: tope,
+      distinct: true,
+    });
+  const [vencidas, venceHoy, proximas] = await Promise.all([
+    consulta('VENCIDA', 200),
+    consulta('VENCE_HOY', 200),
+    consulta('PROXIMA', 50),
+  ]);
+  const bloque = (r) => ({ total: r.count, items: r.rows.map((l) => itemMonitor(l, hoy)) });
+  return { vencidas: bloque(vencidas), vencen_hoy: bloque(venceHoy), proximas: bloque(proximas) };
+};
+
+// Llamadas registradas después de un marcador (id). Sin filtros: cualquiera con sesión debe enterarse.
+const nuevasDesde = async (desdeId, hoy) => {
+  if (!Number.isInteger(desdeId) || desdeId < 0) return [];
+  const rows = await LlamadaAdministrado.findAll({
+    where: { respondido: false, id: { [Op.gt]: desdeId } },
+    attributes: CAMPOS_MONITOR,
+    include: INCLUDE_RESPONSABLE,
+    order: [['id', 'ASC']],
+    limit: 20,
+  });
+  return rows.map((l) => ({ ...itemMonitor(l, hoy), fecha_registro: aLima(l.fecha_llamada) }));
+};
+
+// Monitor de llamadas: filtros, orden, paginación y conteos se resuelven en la base de datos.
+// Alcance: visible para cualquier usuario con sesión (política de lectura vigente, sin cambios).
+const TAMANIO_MAX_MONITOR = 100;
+const SITUACIONES_MONITOR = ['VENCIDA', 'VENCE_HOY', 'PROXIMA', 'EN_PLAZO', 'SIN_PLAZO'];
+
 exports.monitorLlamadas = async (req, res) => {
   try {
-    // Monitor general: muestra todas las llamadas pendientes a cualquier usuario con sesión.
-    const gestor = true;
     const hoy = hoyLima();
-    const { q, responsable, tipo } = req.query;
-    const condiciones = [];
-    if (!gestor) condiciones.push({ [Op.or]: [{ id_responsable: req.user.id }, { id_usuario_creador: req.user.id }] });
-    if (tipo === 'LLAMADA' || tipo === 'PRESENCIAL') condiciones.push({ tipo_atencion: tipo });
+    const { q, responsable, tipo, situacion } = req.query;
+    const pagina = Math.max(parseInt(req.query.page, 10) || 1, 1);
+    const tamanio = Math.min(Math.max(parseInt(req.query.limit, 10) || 25, 1), TAMANIO_MAX_MONITOR);
+
+    // Filtros de búsqueda: también alimentan los indicadores, para que coincidan con lo visible.
+    const filtros = [{ respondido: false }];
+    if (tipo === 'LLAMADA' || tipo === 'PRESENCIAL') filtros.push({ tipo_atencion: tipo });
     if (q && String(q).trim()) {
       const like = { [Op.like]: `%${String(q).trim().toUpperCase()}%` };
-      condiciones.push({ [Op.or]: [{ cut: like }, { nombre_llamante: like }] });
+      filtros.push({ [Op.or]: [{ cut: like }, { nombre_llamante: like }] });
     }
     if (responsable && !isNaN(parseInt(responsable, 10))) {
-      condiciones.push({ id_responsable: parseInt(responsable, 10) });
+      filtros.push({ id_responsable: parseInt(responsable, 10) });
     }
-    const where = { respondido: false, ...(condiciones.length ? { [Op.and]: condiciones } : {}) };
 
-    const llamadas = await LlamadaAdministrado.findAll({
-      where,
+    // Indicadores: una sola consulta agregada sobre los filtros de búsqueda (sin la situación elegida).
+    const escapar = (valor) => sequelize.escape(valor);
+    const caso = (condicion) => fn('SUM', literal(`CASE WHEN ${condicion} THEN 1 ELSE 0 END`));
+    const fila = await LlamadaAdministrado.findOne({
+      attributes: [
+        [fn('COUNT', col('id')), 'total'],
+        [caso(`fecha_respuesta < ${escapar(hoy)}`), 'vencidas'],
+        [caso(`fecha_respuesta = ${escapar(hoy)}`), 'vencen_hoy'],
+        [caso(`fecha_respuesta > ${escapar(hoy)} AND fecha_respuesta <= ${escapar(sumarDiasCalendario(hoy, DIAS_PROXIMA))}`), 'proximas'],
+        [caso(`fecha_respuesta > ${escapar(sumarDiasCalendario(hoy, DIAS_PROXIMA))}`), 'en_plazo'],
+        [caso('fecha_respuesta IS NULL'), 'sin_plazo'],
+      ],
+      where: { [Op.and]: filtros },
+      raw: true,
+    });
+    const num = (v) => Number(v) || 0;
+    const resumen = {
+      total: num(fila.total),
+      vencidas: num(fila.vencidas),
+      vencen_hoy: num(fila.vencen_hoy),
+      proximas: num(fila.proximas),
+      // Compatibilidad: "por vencer" agrupa vence hoy y próximas.
+      por_vencer: num(fila.vencen_hoy) + num(fila.proximas),
+      en_plazo: num(fila.en_plazo),
+      sin_plazo: num(fila.sin_plazo),
+    };
+
+    // Lista de la página: el filtro de situación se aplica solo aquí.
+    const condiciones = [...filtros];
+    if (SITUACIONES_MONITOR.includes(situacion)) condiciones.push(condicionSituacion(situacion, hoy));
+
+    const { count, rows } = await LlamadaAdministrado.findAndCountAll({
+      where: { [Op.and]: condiciones },
       attributes: ['id', 'cut', 'nombre_llamante', 'telefono', 'motivo', 'tipo_atencion', 'fecha_llamada', 'fecha_respuesta'],
       include: [{ model: Usuario, as: 'responsable', attributes: ['id', 'nombre', 'apellido'], required: false }],
+      // Plazo más cercano primero; sin plazo al final; desempate por id.
+      order: [[literal('fecha_respuesta IS NULL'), 'ASC'], ['fecha_respuesta', 'ASC'], ['id', 'ASC']],
+      limit: tamanio,
+      offset: (pagina - 1) * tamanio,
+      distinct: true,
     });
 
-    const ids = llamadas.map((l) => l.id);
-    const pendientes = ids.length
-      ? await AccionLlamada.findAll({
-          attributes: ['id_llamada'],
-          where: { estado: 'PENDIENTE', id_llamada: { [Op.in]: ids } },
-          raw: true,
-        })
-      : [];
-    const accionesPorLlamada = {};
-    pendientes.forEach((a) => {
-      accionesPorLlamada[a.id_llamada] = (accionesPorLlamada[a.id_llamada] || 0) + 1;
-    });
-
-    // Cuántas llamadas (sin importar si están respondidas) tiene cada CUT de la lista.
-    const ambito = gestor ? {} : { [Op.or]: [{ id_responsable: req.user.id }, { id_usuario_creador: req.user.id }] };
-    const cuts = [...new Set(llamadas.map((l) => l.cut))];
+    // Datos solo de la página: acciones pendientes y llamadas del mismo CUT.
+    const ids = rows.map((r) => r.id);
+    const cuts = [...new Set(rows.map((r) => r.cut))];
+    const pendientesPorLlamada = {};
+    if (ids.length) {
+      const pendientes = await AccionLlamada.findAll({
+        attributes: ['id_llamada'],
+        where: { estado: 'PENDIENTE', id_llamada: { [Op.in]: ids } },
+        raw: true,
+      });
+      pendientes.forEach((a) => {
+        pendientesPorLlamada[a.id_llamada] = (pendientesPorLlamada[a.id_llamada] || 0) + 1;
+      });
+    }
     const porCut = {};
     const presencialesPorCut = {};
     if (cuts.length) {
       const delCut = await LlamadaAdministrado.findAll({
         attributes: ['cut', 'tipo_atencion'],
-        where: { cut: { [Op.in]: cuts }, ...ambito },
+        where: { cut: { [Op.in]: cuts } },
         raw: true,
       });
       delCut.forEach((f) => {
@@ -203,42 +292,47 @@ exports.monitorLlamadas = async (req, res) => {
       });
     }
 
-    const todas = llamadas
-      .map((l) => {
-        const plain = l.get({ plain: true });
-        return {
-          id: l.id,
-          cut: l.cut,
-          nombre_llamante: l.nombre_llamante,
-          tipo_atencion: l.tipo_atencion,
-          telefono: l.telefono,
-          motivo: l.motivo,
-          fecha_llamada: aLima(l.fecha_llamada),
-          fecha_respuesta: l.fecha_respuesta,
-          dias: l.fecha_respuesta ? diasEntre(l.fecha_respuesta, hoy) : null,
-          responsable: plain.responsable,
-          acciones_pendientes: accionesPorLlamada[l.id] || 0,
-          total_del_cut: porCut[l.cut] || 1,
-          presenciales_del_cut: presencialesPorCut[l.cut] || 0,
-        };
-      })
-      .sort((a, b) => {
-        if (a.dias === null && b.dias === null) return a.id - b.id;
-        if (a.dias === null) return 1;
-        if (b.dias === null) return -1;
-        return a.dias - b.dias || a.id - b.id;
-      });
+    const llamadas = rows.map((l) => {
+      const plain = l.get({ plain: true });
+      return {
+        id: l.id,
+        cut: l.cut,
+        nombre_llamante: l.nombre_llamante,
+        tipo_atencion: l.tipo_atencion,
+        telefono: l.telefono,
+        motivo: l.motivo,
+        fecha_llamada: aLima(l.fecha_llamada),
+        fecha_respuesta: l.fecha_respuesta,
+        dias: l.fecha_respuesta ? diasDesde(l.fecha_respuesta, hoy) : null,
+        situacion: situacionDe(l.fecha_respuesta, hoy),
+        responsable: plain.responsable,
+        acciones_pendientes: pendientesPorLlamada[l.id] || 0,
+        total_del_cut: porCut[l.cut] || 1,
+        presenciales_del_cut: presencialesPorCut[l.cut] || 0,
+      };
+    });
+
+    // Marcador para detectar llamadas nuevas: el id más alto registrado (con o sin respuesta).
+    const ultima = await LlamadaAdministrado.findOne({ attributes: ['id'], order: [['id', 'DESC']], raw: true });
+    const desdeId = parseInt(req.query.desde_id, 10);
+    const [alertas, nuevas] = await Promise.all([alertasGlobales(hoy), nuevasDesde(desdeId, hoy)]);
 
     res.json({
-      resumen: {
-        total: todas.length,
-        vencidas: todas.filter((f) => f.dias !== null && f.dias < 0).length,
-        por_vencer: todas.filter((f) => f.dias !== null && f.dias >= 0 && f.dias <= DIAS_POR_VENCER).length,
-        sin_plazo: todas.filter((f) => f.dias === null).length,
+      resumen,
+      llamadas,
+      paginacion: {
+        pagina,
+        tamanio,
+        total_filtrado: count,
+        total_paginas: Math.max(Math.ceil(count / tamanio), 1),
       },
-      llamadas: todas.slice(0, 100),
+      alertas,
+      nuevas,
+      max_id: ultima ? ultima.id : 0,
+      generado_en: new Date().toISOString(),
     });
   } catch (error) {
-    res.status(500).json({ mensaje: error.message });
+    console.error('[monitor-llamadas]', error);
+    res.status(500).json({ mensaje: 'No se pudo cargar el monitor de llamadas' });
   }
 };

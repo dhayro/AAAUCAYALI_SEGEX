@@ -32,8 +32,8 @@ export default function TestMenu() {
       url: `${BACKEND_URL}/api/sisged/test`,
       externalUrl: "Local Test Data",
       method: "GET",
-      description: "🧪 Datos de prueba locales (sin token requerido)",
-      requiresToken: false,
+      description: "🧪 Datos de prueba locales (solo administrador)",
+      requiresToken: true,
     },
     general: {
       url: `${BACKEND_URL}/api/sisged/general`,

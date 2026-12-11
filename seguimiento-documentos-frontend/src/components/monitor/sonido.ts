@@ -1,0 +1,105 @@
+// Motor de sonido del monitor.
+// - El navegador solo deja reproducir tras un gesto del usuario: desbloquearAudio() se llama desde un toque o tecla.
+// - Solo suena una pestaña a la vez (liderazgo por localStorage con latido), para no duplicar avisos.
+// - Un enfriamiento corto evita ráfagas; las alertas de vencida tienen prioridad sobre ese enfriamiento.
+
+import { leerPreferenciasSonido } from "./persistencia";
+
+export type TipoSonido = "nueva" | "vencida" | "venceHoy" | "proxima";
+
+const ENFRIAMIENTO_MS = 4000;
+const LATIDO_MS = 3000;
+const CADUCIDAD_LIDER_MS = 9000;
+const CLAVE_LIDER = "segex-monitor-lider";
+
+// [frecuencia Hz, inicio en segundos]
+const PATRONES: Record<TipoSonido, Array<[number, number]>> = {
+  nueva: [
+    [880, 0],
+    [1175, 0.22],
+  ],
+  vencida: [
+    [660, 0],
+    [660, 0.25],
+    [660, 0.5],
+  ],
+  venceHoy: [
+    [740, 0],
+    [932, 0.2],
+  ],
+  proxima: [[600, 0]],
+};
+
+let contexto: AudioContext | null = null;
+let ultimoSonido = 0;
+
+// Llamar desde un gesto del usuario (toque, clic o tecla). Devuelve true si el audio quedó activo.
+export const desbloquearAudio = async (): Promise<boolean> => {
+  try {
+    if (!contexto || contexto.state === "closed") contexto = new AudioContext();
+    await contexto.resume();
+    return contexto.state === "running";
+  } catch {
+    return false;
+  }
+};
+
+export const cerrarAudio = () => {
+  contexto?.close();
+  contexto = null;
+};
+
+// Liderazgo entre pestañas.
+const miId = Math.random().toString(36).slice(2);
+
+const leerLider = (): { id: string; t: number } | null => {
+  try {
+    return JSON.parse(localStorage.getItem(CLAVE_LIDER) || "null");
+  } catch {
+    return null;
+  }
+};
+
+export const latirLiderazgo = () => {
+  const lider = leerLider();
+  const vacio = !lider || Date.now() - lider.t > CADUCIDAD_LIDER_MS;
+  if (vacio || lider.id === miId) localStorage.setItem(CLAVE_LIDER, JSON.stringify({ id: miId, t: Date.now() }));
+};
+
+export const reclamarLiderazgo = () => localStorage.setItem(CLAVE_LIDER, JSON.stringify({ id: miId, t: Date.now() }));
+
+export const soyLider = () => {
+  const lider = leerLider();
+  return !lider || lider.id === miId || Date.now() - lider.t > CADUCIDAD_LIDER_MS;
+};
+
+export const intervaloLatido = LATIDO_MS;
+
+export type ResultadoSonido = "sonado" | "omitido" | "bloqueado";
+
+export const reproducir = (tipo: TipoSonido): ResultadoSonido => {
+  const prefs = leerPreferenciasSonido();
+  if (!prefs.activo) return "omitido";
+  if (prefs.silencioHasta && Date.now() < prefs.silencioHasta) return "omitido";
+  if (!soyLider()) return "omitido";
+  if (!contexto || contexto.state !== "running") return "bloqueado";
+
+  const ahora = Date.now();
+  if (tipo !== "vencida" && ahora - ultimoSonido < ENFRIAMIENTO_MS) return "omitido";
+  ultimoSonido = ahora;
+
+  PATRONES[tipo].forEach(([frecuencia, inicio]) => {
+    const oscilador = contexto!.createOscillator();
+    const ganancia = contexto!.createGain();
+    const t0 = contexto!.currentTime + inicio;
+    oscilador.type = "sine";
+    oscilador.frequency.value = frecuencia;
+    ganancia.gain.setValueAtTime(0.0001, t0);
+    ganancia.gain.exponentialRampToValueAtTime(0.25, t0 + 0.02);
+    ganancia.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.3);
+    oscilador.connect(ganancia).connect(contexto!.destination);
+    oscilador.start(t0);
+    oscilador.stop(t0 + 0.32);
+  });
+  return "sonado";
+};

@@ -1,37 +1,42 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import { toast } from "sonner";
 import PageMeta from "@/components/common/PageMeta";
-import { estadoPlazo, fechaLegible } from "@/components/atencion/plazo";
 import DetalleLlamadaModal from "@/components/atencion/DetalleLlamadaModal";
 import SearchableSelect from "@/components/form/SearchableSelect";
-import { formatFechaHora } from "@/components/expedientes/format";
 import { SearchIcon } from "@/icons";
 import api from "@/utils/api";
-import { colorUsuario } from "@/utils/colorUsuario";
-
-interface LlamadaMonitor {
-  id: number;
-  cut: string;
-  nombre_llamante: string;
-  tipo_atencion?: "LLAMADA" | "PRESENCIAL";
-  telefono?: string | null;
-  motivo: string;
-  fecha_llamada: string;
-  fecha_respuesta: string | null;
-  dias: number | null;
-  responsable?: { id: number; nombre: string; apellido: string } | null;
-  acciones_pendientes: number;
-  total_del_cut: number;
-  presenciales_del_cut?: number;
-}
-
-interface ResumenMonitor {
-  total: number;
-  vencidas: number;
-  por_vencer: number;
-  sin_plazo: number;
-}
+import Carrusel from "@/components/monitor/Carrusel";
+import TarjetaLlamada from "@/components/monitor/TarjetaLlamada";
+import Indicadores from "@/components/monitor/Indicadores";
+import PanelAlertas from "@/components/monitor/PanelAlertas";
+import ProximosVencimientos from "@/components/monitor/ProximosVencimientos";
+import TablaLlamadas from "@/components/monitor/TablaLlamadas";
+import AvisosNuevas, { type AvisoNueva } from "@/components/monitor/AvisosNuevas";
+import { useMonitorLlamadas, type FiltrosMonitor } from "@/components/monitor/useMonitorLlamadas";
+import type { LlamadaBase, RespuestaMonitor } from "@/components/monitor/tipos";
+import { claveAlerta, horaLima } from "@/components/monitor/presentacion";
+import {
+  desbloquearAudio,
+  cerrarAudio,
+  latirLiderazgo,
+  reclamarLiderazgo,
+  reproducir,
+  intervaloLatido,
+  type ResultadoSonido,
+} from "@/components/monitor/sonido";
+import {
+  guardarAvanceCarrusel,
+  guardarNotificadas,
+  guardarPreferenciasSonido,
+  guardarVistas,
+  hayNotificadasGuardadas,
+  leerAvanceCarrusel,
+  leerNotificadas,
+  leerPreferenciasSonido,
+  leerVistas,
+  type PreferenciasSonido,
+} from "@/components/monitor/persistencia";
 
 interface UsuarioOpcion {
   id: number;
@@ -42,403 +47,680 @@ interface UsuarioOpcion {
 
 const etiquetaUsuario = (u: UsuarioOpcion) => (u.cargo ? `${u.nombre} (${u.cargo})` : u.nombre);
 
-const INTERVALO_MS = 10000;
-const DURACION_NUEVA_MS = 120000;
+const TAMANIO_TARJETAS = 12;
+const TAMANIO_TABLA = 25;
+const TOPE_NUEVAS_SESION = 20;
+const DURACION_AVISO_MS = 12000;
+const MAXIMO_AVISOS_SIMULTANEOS = 3;
+const MINUTOS_SILENCIO = 15;
+const AVANCES_MS = [0, 8000, 15000];
 
-const bordeDe = (dias: number | null) => {
-  if (dias === null) return "border-gray-400";
-  if (dias < 0) return "border-red-500";
-  if (dias <= 5) return "border-amber-500";
-  return "border-green-500";
-};
-
-const iniciales = (u: { nombre: string; apellido: string }) => `${u.nombre.charAt(0)}${u.apellido.charAt(0)}`.toUpperCase();
-
-const horaLima = (fecha: Date) =>
-  fecha.toLocaleTimeString("es-PE", { hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: "America/Lima" });
-
-// Dos tonos ascendentes generados en el navegador (no requiere archivo de audio).
-const sonarAviso = (ctx: AudioContext) => {
-  [880, 1175].forEach((frecuencia, i) => {
-    const oscilador = ctx.createOscillator();
-    const ganancia = ctx.createGain();
-    const inicio = ctx.currentTime + i * 0.25;
-    oscilador.type = "sine";
-    oscilador.frequency.value = frecuencia;
-    ganancia.gain.setValueAtTime(0.0001, inicio);
-    ganancia.gain.exponentialRampToValueAtTime(0.3, inicio + 0.02);
-    ganancia.gain.exponentialRampToValueAtTime(0.0001, inicio + 0.4);
-    oscilador.connect(ganancia).connect(ctx.destination);
-    oscilador.start(inicio);
-    oscilador.stop(inicio + 0.45);
-  });
-};
-
-const TONOS = {
-  rojo: "text-red-600 dark:text-red-400",
-  ambar: "text-amber-600 dark:text-amber-400",
-  gris: "text-gray-600 dark:text-gray-300",
-  neutro: "text-gray-900 dark:text-white",
+const ETIQUETA_CONEXION = {
+  conectando: { texto: "Conectando…", clases: "bg-gray-200 text-gray-700 dark:bg-gray-700 dark:text-gray-200" },
+  en_linea: { texto: "En línea", clases: "bg-success-100 text-success-700 dark:bg-success-500/20 dark:text-success-300" },
+  reconectando: { texto: "Reconectando…", clases: "bg-warning-100 text-warning-700 dark:bg-warning-500/20 dark:text-warning-300" },
+  sin_conexion: { texto: "Sin conexión", clases: "bg-error-100 text-error-700 dark:bg-error-500/20 dark:text-error-300" },
 } as const;
 
-function Indicador({ titulo, valor, tono }: { titulo: string; valor: number; tono: keyof typeof TONOS }) {
+// Reloj propio: se actualiza cada segundo sin volver a dibujar toda la página.
+function Reloj() {
+  const [ahora, setAhora] = useState(() => new Date());
+  useEffect(() => {
+    const t = window.setInterval(() => setAhora(new Date()), 1000);
+    return () => window.clearInterval(t);
+  }, []);
+  const fecha = ahora.toLocaleDateString("es-PE", {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    timeZone: "America/Lima",
+  });
   return (
-    <div className="rounded-2xl bg-white p-4 shadow ring-1 ring-gray-200 dark:bg-gray-800 dark:ring-gray-700 md:p-5">
-      <div className="text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">{titulo}</div>
-      <div className={`mt-1 text-3xl font-bold md:text-4xl ${TONOS[tono]}`}>{valor}</div>
+    <div className="text-end">
+      <div className="text-4xl font-bold tabular-nums text-gray-900 dark:text-white md:text-5xl">
+        {horaLima(ahora, true)}
+      </div>
+      <div className="text-sm capitalize text-gray-600 dark:text-gray-400">{fecha} · Lima, Perú</div>
     </div>
   );
 }
 
-function TarjetaLlamada({
-  llamada: l,
-  nueva,
-  onAbrir,
-}: {
-  llamada: LlamadaMonitor;
-  nueva: boolean;
-  onAbrir: () => void;
-}) {
-  const estado = estadoPlazo(false, l.fecha_respuesta);
-  const color = colorUsuario(l.responsable?.id);
-  return (
-    <article
-      role="button"
-      tabIndex={0}
-      onClick={onAbrir}
-      onKeyDown={(e) => e.key === "Enter" && onAbrir()}
-      className={`cursor-pointer rounded-2xl border-l-8 bg-white p-5 shadow transition hover:shadow-lg ring-1 ring-gray-200 dark:bg-gray-800 dark:ring-gray-700 ${bordeDe(l.dias)} ${
-        nueva ? "animate-pulse ring-4 ring-brand-500" : ""
-      }`}
-    >
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <div className="text-xs uppercase tracking-wide text-gray-500 dark:text-gray-400">CUT</div>
-          <div className="truncate text-2xl font-bold text-gray-900 dark:text-white">{l.cut}</div>
-        </div>
-        <div className="flex shrink-0 flex-col items-end gap-1">
-          {l.total_del_cut > 1 && (
-            <div className="flex gap-1">
-              {l.total_del_cut - (l.presenciales_del_cut ?? 0) > 0 && (
-                <span
-                  title={`${l.total_del_cut - (l.presenciales_del_cut ?? 0)} llamadas por este CUT`}
-                  className="rounded-full bg-sky-100 px-2 py-0.5 text-xs font-bold text-sky-800 dark:bg-sky-900 dark:text-sky-100"
-                >
-                  {l.total_del_cut - (l.presenciales_del_cut ?? 0)} llam.
-                </span>
-              )}
-              {(l.presenciales_del_cut ?? 0) > 0 && (
-                <span
-                  title={`${l.presenciales_del_cut} atenciones presenciales por este CUT`}
-                  className="rounded-full bg-violet-100 px-2 py-0.5 text-xs font-bold text-violet-800 dark:bg-violet-900 dark:text-violet-100"
-                >
-                  {l.presenciales_del_cut} pres.
-                </span>
-              )}
-            </div>
-          )}
-          {nueva && <span className="rounded-full bg-brand-600 px-3 py-1 text-xs font-bold text-white">Nueva</span>}
-          <span className={`rounded-full px-3 py-1 text-xs font-bold ${estado.clases}`}>{estado.texto}</span>
-        </div>
-      </div>
-
-      <div className="mt-4 grid grid-cols-2 gap-3 text-sm">
-        <div>
-          <div className="text-xs text-gray-500 dark:text-gray-400">Fecha límite</div>
-          <div className="font-semibold text-gray-900 dark:text-white">{fechaLegible(l.fecha_respuesta)}</div>
-        </div>
-        <div>
-          <div className="text-xs text-gray-500 dark:text-gray-400">Acciones pendientes</div>
-          <div className="font-semibold text-gray-900 dark:text-white">{l.acciones_pendientes}</div>
-        </div>
-      </div>
-
-      <div className="mt-4 text-sm">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="font-semibold text-gray-900 dark:text-white">{l.nombre_llamante}</span>
-          <span
-            className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
-              l.tipo_atencion === "PRESENCIAL"
-                ? "bg-violet-100 text-violet-800 dark:bg-violet-900 dark:text-violet-100"
-                : "bg-sky-100 text-sky-800 dark:bg-sky-900 dark:text-sky-100"
-            }`}
-          >
-            {l.tipo_atencion === "PRESENCIAL" ? "Presencial" : "Llamada"}
-          </span>
-        </div>
-        <div className="text-gray-500 dark:text-gray-400">{l.telefono || (l.tipo_atencion === "PRESENCIAL" ? "Atención en persona" : "Sin teléfono")}</div>
-        <p className="mt-2 line-clamp-2 text-gray-700 dark:text-gray-300">{l.motivo}</p>
-        <div className="mt-2 text-xs text-gray-500 dark:text-gray-400">Llamó: {formatFechaHora(l.fecha_llamada)}</div>
-      </div>
-
-      <div className="mt-4 flex items-center gap-2 border-t pt-3 text-sm dark:border-gray-700">
-        {l.responsable ? (
-          <>
-            <span
-              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-bold ${color.etiqueta}`}
-            >
-              {iniciales(l.responsable)}
-            </span>
-            <span className="text-gray-900 dark:text-white">
-              {l.responsable.nombre} {l.responsable.apellido}
-            </span>
-          </>
-        ) : (
-          <span className="text-gray-500 dark:text-gray-400">Sin responsable</span>
-        )}
-      </div>
-    </article>
-  );
-}
-
 export default function MonitorLlamadas() {
-  const [llamadas, setLlamadas] = useState<LlamadaMonitor[]>([]);
-  const [resumen, setResumen] = useState<ResumenMonitor | null>(null);
-  const [cargando, setCargando] = useState(true);
-  const [actualizado, setActualizado] = useState<Date | null>(null);
-  const [sonidoListo, setSonidoListo] = useState(false);
-  // id de llamada -> momento en que apareció (para marcarla como nueva un rato)
-  const [nuevas, setNuevas] = useState<Record<number, number>>({});
-  const [detalleId, setDetalleId] = useState<number | null>(null);
+  // Filtros
   const [busqueda, setBusqueda] = useState("");
-  const [busquedaAplicada, setBusquedaAplicada] = useState("");
+  const [q, setQ] = useState("");
   const [responsable, setResponsable] = useState<number | "">("");
-  const [tipo, setTipo] = useState<"" | "LLAMADA" | "PRESENCIAL">("");
   const [responsableNombre, setResponsableNombre] = useState("");
+  const [tipo, setTipo] = useState<"" | "LLAMADA" | "PRESENCIAL">("");
+  const [situacion, setSituacion] = useState("");
+  const [pagina, setPagina] = useState(1);
   const [usuarios, setUsuarios] = useState<UsuarioOpcion[]>([]);
 
-  const ctxRef = useRef<AudioContext | null>(null);
-  const idsConocidos = useRef<Set<number> | null>(null);
-  const filtroActual = useRef("");
+  // Vista
+  const [vista, setVista] = useState<"tarjetas" | "tabla">("tarjetas");
+  const [modoMonitor, setModoMonitor] = useState(false);
+  const [pantallaCompleta, setPantallaCompleta] = useState(false);
+  const [avance, setAvance] = useState(leerAvanceCarrusel);
 
-  const fetchUsuarios = useCallback(async (filtro = "") => {
+  // Avisos y alertas
+  const [avisos, setAvisos] = useState<AvisoNueva[]>([]);
+  const [nuevasSesion, setNuevasSesion] = useState<AvisoNueva["llamada"][]>([]);
+  const [contadorNuevas, setContadorNuevas] = useState(0);
+  const [panelAbierto, setPanelAbierto] = useState(false);
+  const [vistas, setVistas] = useState<Set<string>>(() => leerVistas());
+  const [version, setVersion] = useState(0);
+  const [detalleId, setDetalleId] = useState<number | null>(null);
+
+  // Sonido
+  const [prefs, setPrefs] = useState<PreferenciasSonido>(leerPreferenciasSonido);
+  const [audioActivo, setAudioActivo] = useState(false);
+  const [audioBloqueado, setAudioBloqueado] = useState(false);
+
+  const vistasNuevasRef = useRef<Set<number>>(new Set());
+  const notificadasRef = useRef<Set<string> | null>(null);
+  const primeraRespuestaRef = useRef(true);
+
+  const tamanio = vista === "tarjetas" ? TAMANIO_TARJETAS : TAMANIO_TABLA;
+
+  // Búsqueda con retardo: no consulta mientras la persona escribe.
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      setQ(busqueda.trim());
+      setPagina(1);
+    }, 400);
+    return () => window.clearTimeout(t);
+  }, [busqueda]);
+
+  const filtros = useMemo<FiltrosMonitor>(
+    () => ({ q, responsable, tipo, situacion, pagina, tamanio }),
+    [q, responsable, tipo, situacion, pagina, tamanio]
+  );
+
+  const registrarSonido = useCallback((resultado: ResultadoSonido) => {
+    if (resultado === "bloqueado") setAudioBloqueado(true);
+  }, []);
+
+  const procesar = useCallback(
+    (r: RespuestaMonitor) => {
+      setVersion((v) => v + 1);
+
+      // 1) Llamadas nuevas registradas (cualquier usuario con sesión, sin importar los filtros).
+      const nuevas = r.nuevas.filter((n) => !vistasNuevasRef.current.has(n.id));
+      if (nuevas.length > 0) {
+        nuevas.forEach((n) => vistasNuevasRef.current.add(n.id));
+        setContadorNuevas((c) => c + nuevas.length);
+        setNuevasSesion((previas) => [...[...nuevas].reverse(), ...previas].slice(0, TOPE_NUEVAS_SESION));
+        const recientes = nuevas.slice(-MAXIMO_AVISOS_SIMULTANEOS).map((n) => ({
+          clave: `nueva-${n.id}-${Date.now()}`,
+          llamada: n,
+        }));
+        setAvisos((previos) => [...previos, ...recientes].slice(-MAXIMO_AVISOS_SIMULTANEOS));
+        recientes.forEach((a) =>
+          window.setTimeout(() => setAvisos((previos) => previos.filter((x) => x.clave !== a.clave)), DURACION_AVISO_MS)
+        );
+        registrarSonido(reproducir("nueva"));
+      }
+
+      // 2) Alertas de vencimiento: cada situación de cada llamada se avisa una sola vez por navegador.
+      if (notificadasRef.current === null) notificadasRef.current = leerNotificadas();
+      const notificadas = notificadasRef.current;
+      const primera = primeraRespuestaRef.current;
+      primeraRespuestaRef.current = false;
+      // En un navegador nuevo, lo que ya estaba vencido se registra sin sonar ni avisar.
+      const semilla = primera && !hayNotificadasGuardadas();
+
+      const nuevasVencidas: LlamadaBase[] = [];
+      const nuevasHoy: LlamadaBase[] = [];
+      const nuevasProximas: LlamadaBase[] = [];
+      const revisar = (items: LlamadaBase[], sit: "VENCIDA" | "VENCE_HOY" | "PROXIMA", destino: LlamadaBase[]) =>
+        items.forEach((l) => {
+          const clave = claveAlerta(l, sit);
+          if (!notificadas.has(clave)) {
+            notificadas.add(clave);
+            destino.push(l);
+          }
+        });
+      revisar(r.alertas.vencidas.items, "VENCIDA", nuevasVencidas);
+      revisar(r.alertas.vencen_hoy.items, "VENCE_HOY", nuevasHoy);
+      revisar(r.alertas.proximas.items, "PROXIMA", nuevasProximas);
+      guardarNotificadas(notificadas);
+
+      const total = nuevasVencidas.length + nuevasHoy.length + nuevasProximas.length;
+      if (total > 0 && !semilla) {
+        const partes: string[] = [];
+        if (nuevasVencidas.length) partes.push(`${nuevasVencidas.length} vencida${nuevasVencidas.length === 1 ? "" : "s"}`);
+        if (nuevasHoy.length) partes.push(`${nuevasHoy.length} vence${nuevasHoy.length === 1 ? "" : "n"} hoy`);
+        if (nuevasProximas.length) partes.push(`${nuevasProximas.length} próxima${nuevasProximas.length === 1 ? "" : "s"}`);
+        const texto = `Alertas de plazo: ${partes.join(", ")}`;
+        if (nuevasVencidas.length) toast.error(texto, { duration: 10000 });
+        else toast.warning(texto, { duration: 8000 });
+        registrarSonido(
+          reproducir(nuevasVencidas.length ? "vencida" : nuevasHoy.length ? "venceHoy" : "proxima")
+        );
+      }
+    },
+    [registrarSonido]
+  );
+
+  const { datos, estado, actualizado, cargando, refrescar } = useMonitorLlamadas(filtros, procesar);
+
+  // Usuarios para el selector de responsable.
+  const buscarUsuarios = useCallback(async (termino = "") => {
     try {
       const params: Record<string, string | number> = { limit: 10 };
-      if (filtro) params.filtro = filtro;
+      if (termino) params.filtro = termino;
       const res = await api.get("/usuarios/select", { params });
       setUsuarios(Array.isArray(res.data) ? res.data : []);
     } catch {
       setUsuarios([]);
     }
   }, []);
-
   useEffect(() => {
-    fetchUsuarios();
-  }, [fetchUsuarios]);
-
-  // Espera a que el usuario deje de escribir antes de consultar.
-  useEffect(() => {
-    const espera = setTimeout(() => setBusquedaAplicada(busqueda.trim()), 400);
-    return () => clearTimeout(espera);
-  }, [busqueda]);
-
-  const cargar = useCallback(async () => {
-    try {
-      const clave = `${busquedaAplicada}|${responsable}|${tipo}`;
-      if (filtroActual.current !== clave) {
-        // Al cambiar el filtro la lista cambia por completo: no se avisa como llamadas nuevas.
-        filtroActual.current = clave;
-        idsConocidos.current = null;
-      }
-
-      const params: Record<string, string> = {};
-      if (busquedaAplicada) params.q = busquedaAplicada;
-      if (responsable !== "") params.responsable = String(responsable);
-      if (tipo) params.tipo = tipo;
-      const res = await api.get("/dashboard/monitor-llamadas", { params });
-      const lista: LlamadaMonitor[] = res.data.llamadas || [];
-      const ids = new Set(lista.map((l) => l.id));
-
-      // La primera carga no avisa; después, solo lo que no estaba antes.
-      if (idsConocidos.current) {
-        const entrantes = lista.filter((l) => !idsConocidos.current!.has(l.id));
-        if (entrantes.length > 0) {
-          const ahora = Date.now();
-          setNuevas((prev) => ({ ...prev, ...Object.fromEntries(entrantes.map((l) => [l.id, ahora])) }));
-          toast(`Entraron ${entrantes.length} llamada${entrantes.length === 1 ? "" : "s"} nueva${entrantes.length === 1 ? "" : "s"}`);
-          if (ctxRef.current) sonarAviso(ctxRef.current);
-        }
-      }
-      idsConocidos.current = ids;
-
-      setLlamadas(lista);
-      setResumen(res.data.resumen);
-      setActualizado(new Date());
-    } catch {
-      toast.error("No se pudo actualizar el monitor");
-    } finally {
-      setCargando(false);
-    }
-  }, [busquedaAplicada, responsable, tipo]);
-
-  useEffect(() => {
-    cargar();
-    const intervalo = setInterval(cargar, INTERVALO_MS);
-    return () => clearInterval(intervalo);
-  }, [cargar]);
-
-  // El navegador solo deja sonar después de un gesto del usuario: el primer clic o tecla en la página lo activa.
-  useEffect(() => {
-    const desbloquear = () => {
-      if (!ctxRef.current || ctxRef.current.state === "closed") ctxRef.current = new AudioContext();
-      ctxRef.current.resume().then(() => setSonidoListo(true));
-    };
-    window.addEventListener("pointerdown", desbloquear, { once: true });
-    window.addEventListener("keydown", desbloquear, { once: true });
+    let vivo = true;
+    api
+      .get("/usuarios/select", { params: { limit: 10 } })
+      .then((res) => vivo && setUsuarios(Array.isArray(res.data) ? res.data : []))
+      .catch(() => vivo && setUsuarios([]));
     return () => {
-      window.removeEventListener("pointerdown", desbloquear);
-      window.removeEventListener("keydown", desbloquear);
-      ctxRef.current?.close();
-      ctxRef.current = null;
+      vivo = false;
     };
   }, []);
 
-  const filtrando = busquedaAplicada !== "" || responsable !== "" || tipo !== "";
-  const ahora = Date.now();
+  // Reloj del silencio temporal: se refresca cada 15 s para que el botón cambie a tiempo.
+  const [ahoraMs, setAhoraMs] = useState(() => Date.now());
+  useEffect(() => {
+    const t = window.setInterval(() => setAhoraMs(Date.now()), 15000);
+    return () => window.clearInterval(t);
+  }, []);
+
+  // Liderazgo de sonido entre pestañas.
+  useEffect(() => {
+    latirLiderazgo();
+    const t = window.setInterval(latirLiderazgo, intervaloLatido);
+    const alVolver = () => {
+      if (!document.hidden) reclamarLiderazgo();
+    };
+    document.addEventListener("visibilitychange", alVolver);
+    return () => {
+      window.clearInterval(t);
+      document.removeEventListener("visibilitychange", alVolver);
+    };
+  }, []);
+
+  // Desbloqueo del audio con el primer gesto de la persona (el navegador lo exige).
+  useEffect(() => {
+    const desbloquear = async (evento: Event) => {
+      // Los eventos del propio botón de sonido los gestiona el botón (evita que el desbloqueo global alterne el sonido dos veces).
+      const origen = evento.target as HTMLElement | null;
+      if (origen?.closest?.("[data-sonido-control]")) return;
+      const ok = await desbloquearAudio();
+      setAudioActivo(ok);
+      if (ok) setAudioBloqueado(false);
+    };
+    window.addEventListener("pointerdown", desbloquear);
+    window.addEventListener("keydown", desbloquear);
+    return () => {
+      window.removeEventListener("pointerdown", desbloquear);
+      window.removeEventListener("keydown", desbloquear);
+      cerrarAudio();
+    };
+  }, []);
+
+  // Pantalla completa: sincroniza el botón con el estado real del navegador.
+  useEffect(() => {
+    const alCambiar = () => setPantallaCompleta(Boolean(document.fullscreenElement));
+    document.addEventListener("fullscreenchange", alCambiar);
+    return () => document.removeEventListener("fullscreenchange", alCambiar);
+  }, []);
+
+  const alternarPantallaCompleta = async () => {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await document.documentElement.requestFullscreen();
+    } catch {
+      toast.error("El navegador no permitió la pantalla completa");
+    }
+  };
+
+  const cerrarAviso = useCallback((clave: string) => {
+    setAvisos((previos) => previos.filter((a) => a.clave !== clave));
+  }, []);
+
+  const guardarPrefs = (nuevas: PreferenciasSonido) => {
+    guardarPreferenciasSonido(nuevas);
+    setPrefs(nuevas);
+  };
+
+  const silenciadoTemporal = prefs.silencioHasta !== null && ahoraMs < prefs.silencioHasta;
+  const silenciado = !prefs.activo || silenciadoTemporal;
+  const estadoSonido: "activo" | "silenciado" | "bloqueado" =
+    audioBloqueado || !audioActivo ? "bloqueado" : silenciado ? "silenciado" : "activo";
+
+  const alternarSonido = async () => {
+    if (estadoSonido === "bloqueado") {
+      const ok = await desbloquearAudio();
+      setAudioActivo(ok);
+      setAudioBloqueado(!ok);
+      if (ok) guardarPrefs({ ...prefs, activo: true, silencioHasta: null });
+      return;
+    }
+    guardarPrefs({ ...prefs, activo: !prefs.activo, silencioHasta: null });
+  };
+
+  const silenciarTemporal = () => {
+    const activo = prefs.silencioHasta !== null && Date.now() < prefs.silencioHasta;
+    guardarPrefs({ ...prefs, silencioHasta: activo ? null : Date.now() + MINUTOS_SILENCIO * 60000 });
+  };
+
+  const marcarVista = (clave: string) => {
+    setVistas((previas) => {
+      const nuevo = new Set(previas);
+      nuevo.add(clave);
+      guardarVistas(nuevo);
+      return nuevo;
+    });
+  };
+
+  const seleccionarResponsable = (valor: string | number) => {
+    const id = Number(valor);
+    const u = usuarios.find((x) => x.id === id);
+    setResponsable(id);
+    setResponsableNombre(u ? etiquetaUsuario(u) : "");
+    setPagina(1);
+  };
+
+  const cambiarSituacion = (valor: string) => {
+    setSituacion(valor);
+    setPagina(1);
+  };
+
+  const cambiarAvance = () => {
+    const i = AVANCES_MS.indexOf(avance);
+    const siguiente = AVANCES_MS[(i + 1) % AVANCES_MS.length];
+    setAvance(siguiente);
+    guardarAvanceCarrusel(siguiente);
+  };
+
+  const filtrando = q !== "" || responsable !== "" || tipo !== "" || situacion !== "";
+  const resumen = datos?.resumen ?? null;
+  const alertas = datos?.alertas ?? null;
+  const prioritarias = useMemo(() => {
+    if (!alertas) return [] as LlamadaBase[];
+    return [...alertas.vencidas.items, ...alertas.vencen_hoy.items, ...alertas.proximas.items];
+  }, [alertas]);
+  const conexion = ETIQUETA_CONEXION[estado];
+  const paginacion = datos?.paginacion ?? null;
+  const llamadas = datos?.llamadas ?? [];
+
+  const verNuevas = () => document.getElementById("seccion-nuevas")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  const abrirDetalle = (id: number) => setDetalleId(id);
 
   return (
     <>
-      <PageMeta title="Monitor de llamadas | Sistema de Seguimiento" description="Llamadas sin respuesta por fecha límite" />
-      <div className="min-h-screen bg-gray-100 p-4 dark:bg-gray-900 md:p-6">
-        <div className="sticky top-0 z-30 -mx-4 mb-4 bg-gray-100/95 px-4 pb-3 pt-1 shadow-sm backdrop-blur dark:bg-gray-900/95 md:-mx-6 md:px-6">
-        <header className="mb-3 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-          <div>
-            <h1 className="text-2xl font-bold text-gray-900 dark:text-white md:text-3xl">Monitor de llamadas sin respuesta</h1>
-            <p className="text-sm text-gray-600 dark:text-gray-400">
-              Ordenadas por fecha límite · se actualiza cada 10 segundos
-              {actualizado && ` · última actualización ${horaLima(actualizado)}`}
-              {!sonidoListo && " · haz clic en la pantalla para activar el aviso sonoro"}
-            </p>
+      <PageMeta title="Centro de monitoreo | Sistema de Seguimiento" description="Monitor de llamadas y atenciones pendientes" />
+      <div className={`min-h-screen bg-gray-100 dark:bg-gray-900 ${modoMonitor ? "p-4 md:p-6" : "p-4 md:p-6 2xl:p-8"}`}>
+        {/* Cabecera */}
+        <header className="sticky top-0 z-30 -mx-4 mb-4 bg-gray-100/95 px-4 pb-3 pt-1 shadow-theme-xs backdrop-blur dark:bg-gray-900/95 md:-mx-6 md:px-6 2xl:-mx-8 2xl:px-8">
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex flex-wrap items-center gap-3">
+              <h1 className="text-2xl font-bold tracking-wide text-gray-900 dark:text-white md:text-3xl 2xl:text-4xl">
+                CENTRO DE MONITOREO DE ATENCIONES
+              </h1>
+              <span className={`rounded-full px-4 py-1.5 text-base font-bold ${conexion.clases}`} role="status">
+                {conexion.texto}
+              </span>
+            </div>
+            <Reloj />
           </div>
-          <div className="flex flex-wrap gap-2">
+
+          <div className="mt-3 flex flex-wrap items-center gap-2">
             <button
-              onClick={cargar}
-              className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700"
+              type="button"
+              data-sonido-control
+              onClick={alternarSonido}
+              aria-pressed={estadoSonido === "activo"}
+              className={`min-h-12 rounded-xl px-4 text-base font-semibold ${
+                estadoSonido === "activo"
+                  ? "bg-brand-600 text-white"
+                  : estadoSonido === "bloqueado"
+                    ? "bg-warning-500 text-white"
+                    : "bg-gray-200 text-gray-800 dark:bg-gray-700 dark:text-gray-100"
+              }`}
             >
-              Actualizar
+              {estadoSonido === "activo" && "Sonido activado"}
+              {estadoSonido === "silenciado" && "Sonido silenciado"}
+              {estadoSonido === "bloqueado" && "Activar sonido"}
             </button>
-            <Link
-              to="/calendario-llamadas"
-              className="rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200"
+            {estadoSonido !== "bloqueado" && (
+              <button
+                type="button"
+                onClick={silenciarTemporal}
+                className="min-h-12 rounded-xl border border-gray-300 bg-white px-4 text-base font-semibold text-gray-700 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200"
+              >
+                {silenciadoTemporal
+                  ? "Quitar silencio temporal"
+                  : `Silenciar ${MINUTOS_SILENCIO} min`}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={cambiarAvance}
+              className="min-h-12 rounded-xl border border-gray-300 bg-white px-4 text-base font-semibold text-gray-700 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200"
             >
-              Calendario
-            </Link>
-            <Link
-              to="/llamadas"
-              className="rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200"
+              {avance === 0 ? "Carrusel: manual" : `Carrusel: cada ${avance / 1000} s`}
+            </button>
+            <button
+              type="button"
+              onClick={refrescar}
+              className="min-h-12 rounded-xl bg-brand-600 px-4 text-base font-semibold text-white active:bg-brand-700"
             >
-              Control de llamadas
-            </Link>
+              {cargando ? "Actualizando…" : "Actualizar"}
+            </button>
+            <button
+              type="button"
+              onClick={alternarPantallaCompleta}
+              className="min-h-12 rounded-xl border border-gray-300 bg-white px-4 text-base font-semibold text-gray-700 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200"
+            >
+              {pantallaCompleta ? "Salir de pantalla completa" : "Pantalla completa"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setModoMonitor((m) => !m)}
+              aria-pressed={modoMonitor}
+              className={`min-h-12 rounded-xl px-4 text-base font-semibold ${
+                modoMonitor ? "bg-gray-900 text-white dark:bg-white dark:text-gray-900" : "border border-gray-300 bg-white text-gray-700 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200"
+              }`}
+            >
+              {modoMonitor ? "Salir del modo monitor" : "Modo monitor"}
+            </button>
+            {!modoMonitor && (
+              <>
+                <Link
+                  to="/calendario-llamadas"
+                  className="flex min-h-12 items-center rounded-xl border border-gray-300 bg-white px-4 text-base font-semibold text-gray-700 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200"
+                >
+                  Calendario
+                </Link>
+                <Link
+                  to="/llamadas"
+                  className="flex min-h-12 items-center rounded-xl border border-gray-300 bg-white px-4 text-base font-semibold text-gray-700 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200"
+                >
+                  Control de llamadas
+                </Link>
+              </>
+            )}
+            <span className="ms-auto text-sm text-gray-600 dark:text-gray-400">
+              {actualizado ? `Actualizado ${horaLima(actualizado, true)}` : "Sin datos todavía"}
+            </span>
           </div>
         </header>
 
-        <section className="mb-3 flex flex-col gap-3 md:flex-row">
-          <div className="relative flex-1">
-            <SearchIcon className="pointer-events-none absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-gray-400" />
-            <input
-              value={busqueda}
-              onChange={(e) => setBusqueda(e.target.value)}
-              placeholder="Buscar por CUT o por quien llamó"
-              className="w-full rounded-xl border border-gray-300 bg-white py-3 pl-10 pr-10 text-base shadow-sm focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/30 dark:border-gray-600 dark:bg-gray-800 dark:text-white"
-            />
-            {busqueda !== "" && (
-              <button
-                type="button"
-                onClick={() => {
-                  setBusqueda("");
-                  setBusquedaAplicada("");
-                }}
-                aria-label="Limpiar búsqueda"
-                title="Limpiar búsqueda"
-                className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full px-2 py-1 text-lg leading-none text-gray-400 hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-gray-700 dark:hover:text-gray-200"
-              >
-                ×
-              </button>
-            )}
+        {estado === "sin_conexion" && (
+          <div role="alert" className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-error-50 p-4 text-base text-error-700 ring-1 ring-error-200 dark:bg-error-500/10 dark:text-error-300 dark:ring-error-500/30">
+            <span>Sin conexión con el servidor. Se reintentará automáticamente; los datos mostrados pueden estar desactualizados.</span>
+            <button type="button" onClick={refrescar} className="min-h-12 rounded-xl bg-error-600 px-4 font-semibold text-white">
+              Reintentar ahora
+            </button>
           </div>
-          <div className="flex items-center gap-2 md:w-96">
-            <div className="flex-1">
-              <SearchableSelect
-                value={responsable}
-                onChange={(valor) => {
-                  const id = Number(valor);
-                  const u = usuarios.find((x) => x.id === id);
-                  setResponsable(id);
-                  setResponsableNombre(u ? etiquetaUsuario(u) : "");
-                }}
-                options={usuarios.map((u) => ({ id: u.id, nombre: etiquetaUsuario(u) }))}
-                onSearch={(termino) => fetchUsuarios(termino)}
-                placeholder="Atiende: todos · buscar persona"
-                selectedLabel={responsableNombre}
+        )}
+
+        {!datos && cargando && <p className="p-10 text-center text-lg text-gray-500">Cargando monitor…</p>}
+
+        {/* Filtros: ocultos en modo monitor */}
+        {!modoMonitor && (
+          <section className="mb-5 flex flex-col gap-3 lg:flex-row lg:items-center">
+            <div className="relative flex-1">
+              <SearchIcon className="pointer-events-none absolute start-4 top-1/2 h-6 w-6 -translate-y-1/2 text-gray-400" />
+              <input
+                value={busqueda}
+                onChange={(e) => setBusqueda(e.target.value)}
+                placeholder="Buscar por CUT o por quien llamó"
+                className="min-h-14 w-full rounded-xl border border-gray-300 bg-white ps-12 pe-12 text-lg shadow-theme-xs focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/30 dark:border-gray-600 dark:bg-gray-800 dark:text-white"
               />
+              {busqueda !== "" && (
+                <button
+                  type="button"
+                  onClick={() => setBusqueda("")}
+                  aria-label="Limpiar búsqueda"
+                  className="absolute end-2 top-1/2 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full text-2xl text-gray-500 active:bg-gray-100 dark:text-gray-300"
+                >
+                  ×
+                </button>
+              )}
             </div>
-            {responsable !== "" && (
-              <button
-                onClick={() => {
-                  setResponsable("");
-                  setResponsableNombre("");
-                }}
-                className="shrink-0 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200"
-              >
-                Quitar
+            <div className="flex items-center gap-2 lg:w-96">
+              <div className="flex-1">
+                <SearchableSelect
+                  value={responsable}
+                  onChange={seleccionarResponsable}
+                  options={usuarios.map((u) => ({ id: u.id, nombre: etiquetaUsuario(u) }))}
+                  onSearch={(termino) => buscarUsuarios(termino)}
+                  placeholder="Responsable: todos · buscar persona"
+                  selectedLabel={responsableNombre}
+                />
+              </div>
+              {responsable !== "" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setResponsable("");
+                    setResponsableNombre("");
+                    setPagina(1);
+                  }}
+                  className="min-h-14 shrink-0 rounded-xl border border-gray-300 bg-white px-4 text-base font-semibold text-gray-700 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200"
+                >
+                  Quitar
+                </button>
+              )}
+            </div>
+            <div className="inline-flex shrink-0 rounded-xl border border-gray-300 bg-white p-1 dark:border-gray-600 dark:bg-gray-800" role="group" aria-label="Tipo de atención">
+              {(
+                [
+                  ["", "Todas"],
+                  ["LLAMADA", "Telefónicas"],
+                  ["PRESENCIAL", "Presenciales"],
+                ] as const
+              ).map(([valor, texto]) => (
+                <button
+                  key={valor || "todas"}
+                  type="button"
+                  aria-pressed={tipo === valor}
+                  onClick={() => {
+                    setTipo(valor);
+                    setPagina(1);
+                  }}
+                  className={`min-h-12 rounded-lg px-4 text-base font-semibold ${
+                    tipo === valor ? "bg-brand-600 text-white" : "text-gray-700 active:bg-gray-100 dark:text-gray-200"
+                  }`}
+                >
+                  {texto}
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* Indicadores: el filtro aplicado coincide con el de la lista visible */}
+        <section className="mb-6" aria-label="Indicadores">
+          <Indicadores
+            resumen={resumen}
+            nuevasSesion={contadorNuevas}
+            situacionActiva={situacion}
+            onFiltrar={(s) => cambiarSituacion(s)}
+            onVerNuevas={verNuevas}
+          />
+          {situacion && !modoMonitor && (
+            <div className="mt-3 flex items-center gap-3 text-base text-gray-700 dark:text-gray-300">
+              Filtro: <strong>{situacion === "VENCIDA" ? "Vencidas" : situacion === "VENCE_HOY" ? "Vencen hoy" : situacion === "PROXIMA" ? "Próximas a vencer" : "Sin plazo"}</strong>
+              <button type="button" onClick={() => cambiarSituacion("")} className="min-h-11 rounded-lg bg-gray-200 px-3 font-semibold dark:bg-gray-700">
+                Quitar filtro
               </button>
-            )}
-          </div>
-          <div className="inline-flex shrink-0 self-start rounded-xl border border-gray-300 bg-white p-1 dark:border-gray-600 dark:bg-gray-800">
-            {(
-              [
-                { value: "", texto: "Todas" },
-                { value: "LLAMADA", texto: "Llamadas" },
-                { value: "PRESENCIAL", texto: "Presenciales" },
-              ] as const
-            ).map((op) => (
-              <button
-                key={op.value || "todas"}
-                type="button"
-                onClick={() => setTipo(op.value)}
-                className={`rounded-lg px-3 py-2 text-sm font-semibold ${
-                  tipo === op.value
-                    ? "bg-brand-600 text-white"
-                    : "text-gray-700 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-gray-700"
-                }`}
-              >
-                {op.texto}
-              </button>
-            ))}
-          </div>
+            </div>
+          )}
         </section>
 
-        <section className="grid grid-cols-2 gap-3 md:grid-cols-4">
-          <Indicador titulo="Vencidas" valor={resumen?.vencidas ?? 0} tono="rojo" />
-          <Indicador titulo="Por vencer (5 días)" valor={resumen?.por_vencer ?? 0} tono="ambar" />
-          <Indicador titulo="Sin plazo" valor={resumen?.sin_plazo ?? 0} tono="gris" />
-          <Indicador titulo="Total sin respuesta" valor={resumen?.total ?? 0} tono="neutro" />
-        </section>
+        {/* Carruseles: vista general, sin filtros de búsqueda */}
+        <div className="space-y-10">
+          <Carrusel
+            id="seccion-prioritarias"
+            titulo="Atenciones prioritarias"
+            detalle="Vencidas, las que vencen hoy y las próximas a vencer. Vista general, sin filtros."
+            cantidad={prioritarias.length}
+            vacio="No hay atenciones vencidas ni próximas a vencer."
+            autoAvanceMs={avance}
+          >
+            {prioritarias.map((l) => (
+              <TarjetaLlamada
+                key={`${l.situacion}-${l.id}`}
+                llamada={l}
+                onAbrir={() => abrirDetalle(l.id)}
+                className="w-[min(380px,85vw)] shrink-0 snap-start"
+              />
+            ))}
+          </Carrusel>
+
+          <Carrusel
+            id="seccion-nuevas"
+            titulo="Nuevas llamadas"
+            detalle="Registradas desde que esta pantalla está abierta."
+            cantidad={nuevasSesion.length}
+            vacio="Todavía no han entrado llamadas nuevas en esta sesión."
+            autoAvanceMs={avance}
+          >
+            {nuevasSesion.map((l) => (
+              <TarjetaLlamada
+                key={`nueva-${l.id}`}
+                llamada={l}
+                nueva
+                onAbrir={() => abrirDetalle(l.id)}
+                className="w-[min(380px,85vw)] shrink-0 snap-start"
+              />
+            ))}
+          </Carrusel>
+
+          <ProximosVencimientos autoAvanceMs={avance} onAbrir={abrirDetalle} version={version} />
         </div>
 
-        {cargando && <p className="p-10 text-center text-gray-500">Cargando llamadas...</p>}
+        {/* Lista completa: se oculta en modo monitor */}
+        {!modoMonitor && (
+          <section className="mt-10" aria-label="Todas las atenciones pendientes">
+            <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
+              <h2 className="text-xl font-semibold text-gray-900 dark:text-white md:text-2xl">
+                Atenciones pendientes
+                {paginacion && (
+                  <span className="ms-2 text-base font-medium text-gray-500 dark:text-gray-400">
+                    ({paginacion.total_filtrado} {filtrando ? "con los filtros elegidos" : "en total"})
+                  </span>
+                )}
+              </h2>
+              <div className="inline-flex rounded-xl border border-gray-300 bg-white p-1 dark:border-gray-600 dark:bg-gray-800" role="group" aria-label="Forma de ver la lista">
+                {(
+                  [
+                    ["tarjetas", "Tarjetas"],
+                    ["tabla", "Tabla"],
+                  ] as const
+                ).map(([valor, texto]) => (
+                  <button
+                    key={valor}
+                    type="button"
+                    aria-pressed={vista === valor}
+                    onClick={() => {
+                      setVista(valor);
+                      setPagina(1);
+                    }}
+                    className={`min-h-12 rounded-lg px-5 text-base font-semibold ${
+                      vista === valor ? "bg-brand-600 text-white" : "text-gray-700 dark:text-gray-200"
+                    }`}
+                  >
+                    {texto}
+                  </button>
+                ))}
+              </div>
+            </div>
 
-        {!cargando && llamadas.length === 0 && (
-          <div className="rounded-2xl bg-white p-12 text-center text-lg font-semibold text-green-700 shadow dark:bg-gray-800 dark:text-green-300">
-            {filtrando ? "Ninguna llamada sin respuesta coincide con la búsqueda." : "No hay llamadas sin respuesta."}
-          </div>
+            {vista === "tabla" ? (
+              <TablaLlamadas
+                llamadas={llamadas}
+                paginacion={paginacion}
+                onPagina={setPagina}
+                onAbrir={abrirDetalle}
+                vacio={filtrando ? "Ninguna atención coincide con los filtros." : "No hay atenciones pendientes."}
+              />
+            ) : (
+              <>
+                {llamadas.length === 0 ? (
+                  <div className="rounded-2xl bg-white p-10 text-center text-lg font-semibold text-success-700 shadow-theme-xs dark:bg-gray-800 dark:text-success-300">
+                    {filtrando ? "Ninguna atención coincide con los filtros." : "No hay atenciones pendientes."}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2 2xl:grid-cols-3">
+                    {llamadas.map((l) => (
+                      <TarjetaLlamada key={l.id} llamada={l} onAbrir={() => abrirDetalle(l.id)} />
+                    ))}
+                  </div>
+                )}
+                {paginacion && (
+                  <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-white p-4 shadow-theme-xs ring-1 ring-gray-200 dark:bg-gray-800 dark:ring-gray-700">
+                    <div className="text-base text-gray-700 dark:text-gray-300">
+                      {paginacion.total_filtrado === 0 ? (
+                        "Sin registros"
+                      ) : (
+                        <>
+                          Mostrando{" "}
+                          <strong className="tabular-nums">
+                            {(paginacion.pagina - 1) * paginacion.tamanio + 1}–
+                            {(paginacion.pagina - 1) * paginacion.tamanio + llamadas.length}
+                          </strong>{" "}
+                          de <strong className="tabular-nums">{paginacion.total_filtrado}</strong> · página {paginacion.pagina} de {paginacion.total_paginas}
+                        </>
+                      )}
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setPagina((p) => Math.max(1, p - 1))}
+                        disabled={paginacion.pagina <= 1}
+                        className="min-h-14 min-w-32 rounded-xl border border-gray-300 bg-white px-5 text-base font-semibold text-gray-700 disabled:opacity-40 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200"
+                      >
+                        Anterior
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPagina((p) => p + 1)}
+                        disabled={paginacion.pagina >= paginacion.total_paginas}
+                        className="min-h-14 min-w-32 rounded-xl border border-gray-300 bg-white px-5 text-base font-semibold text-gray-700 disabled:opacity-40 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200"
+                      >
+                        Siguiente
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </section>
         )}
 
-        <section className="grid grid-cols-1 gap-4 md:grid-cols-2 2xl:grid-cols-3">
-          {llamadas.map((l) => (
-            <TarjetaLlamada
-              key={l.id}
-              llamada={l}
-              nueva={nuevas[l.id] !== undefined && ahora - nuevas[l.id] < DURACION_NUEVA_MS}
-              onAbrir={() => setDetalleId(l.id)}
-            />
-          ))}
-        </section>
-
-        {detalleId !== null && (
-          <DetalleLlamadaModal llamadaId={detalleId} soloLectura onClose={() => setDetalleId(null)} onCambio={cargar} />
+        {audioBloqueado && (
+          <p className="mt-6 text-center text-base text-warning-700 dark:text-warning-300">
+            El navegador bloqueó el sonido. Toque la pantalla o pulse “Activar sonido” para escuchar los avisos.
+          </p>
         )}
       </div>
+
+      <AvisosNuevas avisos={avisos} onAbrir={abrirDetalle} onCerrar={cerrarAviso} />
+
+      <PanelAlertas
+        alertas={alertas}
+        vistas={vistas}
+        abierto={panelAbierto}
+        onAlternar={() => setPanelAbierto((a) => !a)}
+        onMarcarVista={marcarVista}
+        onAbrir={abrirDetalle}
+      />
+
+      {detalleId !== null && (
+        <DetalleLlamadaModal llamadaId={detalleId} soloLectura permitirMarcar onClose={() => setDetalleId(null)} onCambio={refrescar} />
+      )}
     </>
   );
 }

@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { Op } = require('sequelize');
+const sequelize = require('../config/database');
 const AccionAtencion = require('../models/AccionAtencion');
 const LlamadaAdministrado = require('../models/LlamadaAdministrado');
 const AccionLlamada = require('../models/AccionLlamada');
@@ -9,6 +10,7 @@ const HistorialLlamada = require('../models/HistorialLlamada');
 const Expediente = require('../models/Expediente');
 const Usuario = require('../models/Usuario');
 const { hoyLima, sumarDiasCalendario } = require('../utils/fechas');
+const { DIAS_PROXIMA, situacionDe, diasDesde, condicionSituacion } = require('../utils/plazoLlamadas');
 const { aLima } = require('../services/estadoRespuestaService');
 
 const CARPETA_ARCHIVOS = path.join(__dirname, '../../uploads/atenciones');
@@ -38,8 +40,8 @@ const puedeLeerLlamada = () => true;
 const puedeOperarLlamada = (llamada, usuario) =>
   esGestor(usuario) || llamada.id_responsable === usuario.id;
 
-const registrarHistorial = (idLlamada, tipo, detalle, idUsuario) =>
-  HistorialLlamada.create({ id_llamada: idLlamada, tipo, detalle, id_usuario: idUsuario });
+const registrarHistorial = (idLlamada, tipo, detalle, idUsuario, transaction) =>
+  HistorialLlamada.create({ id_llamada: idLlamada, tipo, detalle, id_usuario: idUsuario }, { transaction });
 
 const ymdLegible = (ymd) => (ymd ? `${ymd.slice(8, 10)}/${ymd.slice(5, 7)}/${ymd.slice(0, 4)}` : 'sin fecha');
 const ymdLima = (fecha) => new Date(new Date(fecha).getTime() - 5 * 3600000).toISOString().slice(0, 10);
@@ -172,7 +174,7 @@ exports.actualizarAccion = async (req, res) => {
 exports.listarLlamadas = async (req, res) => {
   try {
     const page = parseInt(req.query.page, 10) || 1;
-    const limit = parseInt(req.query.limit, 10) || 10;
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 10, 1), 100);
     const where = {};
     if (req.query.cut) where.cut = { [Op.like]: `%${textoMayuscula(req.query.cut)}%` };
     if (req.query.respondido !== undefined && req.query.respondido !== '') {
@@ -372,35 +374,45 @@ exports.crearLlamada = async (req, res) => {
 
     const expediente = await Expediente.findOne({ where: { cut }, attributes: ['id'] });
 
-    const llamada = await LlamadaAdministrado.create({
-      cut,
-      id_expediente: expediente ? expediente.id : null,
-      fecha_llamada: fechaLlamada,
-      nombre_llamante: nombreLlamante,
-      telefono: req.body.telefono ? String(req.body.telefono).trim() : null,
-      motivo,
-      tipo_atencion: req.body.tipo_atencion === 'PRESENCIAL' ? 'PRESENCIAL' : 'LLAMADA',
-      fecha_respuesta: req.body.fecha_respuesta || null,
-      respondido: parseBoolean(req.body.respondido),
-      id_responsable: idResponsable,
-      id_usuario_creador: req.user.id,
-      id_usuario_modificador: req.user.id,
+    // Llamada, historial y acciones se guardan juntos: si algo falla, no queda una llamada a medias.
+    const idLlamada = await sequelize.transaction(async (t) => {
+      const llamada = await LlamadaAdministrado.create(
+        {
+          cut,
+          id_expediente: expediente ? expediente.id : null,
+          fecha_llamada: fechaLlamada,
+          nombre_llamante: nombreLlamante,
+          telefono: req.body.telefono ? String(req.body.telefono).trim() : null,
+          motivo,
+          tipo_atencion: req.body.tipo_atencion === 'PRESENCIAL' ? 'PRESENCIAL' : 'LLAMADA',
+          fecha_respuesta: req.body.fecha_respuesta || null,
+          respondido: parseBoolean(req.body.respondido),
+          id_responsable: idResponsable,
+          id_usuario_creador: req.user.id,
+          id_usuario_modificador: req.user.id,
+        },
+        { transaction: t }
+      );
+
+      await registrarHistorial(llamada.id, 'REGISTRO', 'Llamada registrada', req.user.id, t);
+
+      for (let i = 0; i < idsAcciones.length; i++) {
+        await AccionLlamada.create(
+          {
+            id_llamada: llamada.id,
+            id_accion: idsAcciones[i],
+            observacion: textoMayuscula(acciones[i].observacion),
+            estado: 'PENDIENTE',
+            id_usuario_creador: req.user.id,
+            id_usuario_modificador: req.user.id,
+          },
+          { transaction: t }
+        );
+      }
+      return llamada.id;
     });
 
-    await registrarHistorial(llamada.id, 'REGISTRO', 'Llamada registrada', req.user.id);
-
-    for (let i = 0; i < idsAcciones.length; i++) {
-      await AccionLlamada.create({
-        id_llamada: llamada.id,
-        id_accion: idsAcciones[i],
-        observacion: textoMayuscula(acciones[i].observacion),
-        estado: 'PENDIENTE',
-        id_usuario_creador: req.user.id,
-        id_usuario_modificador: req.user.id,
-      });
-    }
-
-    res.status(201).json(await obtenerLlamada(llamada.id));
+    res.status(201).json(await obtenerLlamada(idLlamada));
   } catch (error) {
     res.status(error.status || 400).json({ mensaje: error.message });
   }
@@ -409,7 +421,7 @@ exports.crearLlamada = async (req, res) => {
 exports.actualizarLlamada = async (req, res) => {
   try {
     const llamada = await LlamadaAdministrado.findByPk(req.params.id);
-    if (!llamada || !puedeVerLlamada(llamada, req.user)) {
+    if (!llamada) {
       return res.status(404).json({ mensaje: 'Llamada no encontrada' });
     }
     if (!puedeOperarLlamada(llamada, req.user) && llamada.id_usuario_creador !== req.user.id) {
@@ -469,37 +481,46 @@ exports.actualizarLlamada = async (req, res) => {
       .filter((campo) => cambios[campo] !== undefined && textoValor(campo, cambios[campo]) !== textoValor(campo, llamada[campo]))
       .map((campo) => `${etiquetasEdicion[campo]}: ${textoValor(campo, llamada[campo])} → ${textoValor(campo, cambios[campo])}`);
 
-    await llamada.update(cambios);
+    // Cambios, ejecución de acciones e historial en una sola transacción.
+    await sequelize.transaction(async (t) => {
+      await llamada.update(cambios, { transaction: t });
 
-    for (const p of pendientesAEjecutar) {
-      await p.update({ estado: 'EJECUTADO', fecha_ejecucion: hoyLima(), id_usuario_modificador: req.user.id });
-      await registrarHistorial(
-        llamada.id,
-        'ACCION_EJECUTADA',
-        `Ejecutada al marcar la llamada como respondida: ${p.accion?.nombre}`,
-        req.user.id
-      );
-    }
+      for (const p of pendientesAEjecutar) {
+        await p.update(
+          { estado: 'EJECUTADO', fecha_ejecucion: hoyLima(), id_usuario_modificador: req.user.id },
+          { transaction: t }
+        );
+        await registrarHistorial(
+          llamada.id,
+          'ACCION_EJECUTADA',
+          `Ejecutada al marcar la llamada como respondida: ${p.accion?.nombre}`,
+          req.user.id,
+          t
+        );
+      }
 
-    if (cambios.respondido !== undefined && cambios.respondido !== respondidoAnterior) {
-      await registrarHistorial(
-        llamada.id,
-        cambios.respondido ? 'RESPONDIDO' : 'NO_RESPONDIDO',
-        cambios.respondido ? 'Marcada como respondida al administrado' : 'Marcada como no respondida',
-        req.user.id
-      );
-    }
-    if (cambios.fecha_respuesta !== undefined && cambios.fecha_respuesta !== fechaRespuestaAnterior) {
-      await registrarHistorial(
-        llamada.id,
-        'PLAZO_CAMBIADO',
-        detallePlazo(llamada, fechaRespuestaAnterior, cambios.fecha_respuesta),
-        req.user.id
-      );
-    }
-    if (detallesEdicion.length > 0) {
-      await registrarHistorial(llamada.id, 'EDICION', detallesEdicion.join('\n'), req.user.id);
-    }
+      if (cambios.respondido !== undefined && cambios.respondido !== respondidoAnterior) {
+        await registrarHistorial(
+          llamada.id,
+          cambios.respondido ? 'RESPONDIDO' : 'NO_RESPONDIDO',
+          cambios.respondido ? 'Marcada como respondida al administrado' : 'Marcada como no respondida',
+          req.user.id,
+          t
+        );
+      }
+      if (cambios.fecha_respuesta !== undefined && cambios.fecha_respuesta !== fechaRespuestaAnterior) {
+        await registrarHistorial(
+          llamada.id,
+          'PLAZO_CAMBIADO',
+          detallePlazo(llamada, fechaRespuestaAnterior, cambios.fecha_respuesta),
+          req.user.id,
+          t
+        );
+      }
+      if (detallesEdicion.length > 0) {
+        await registrarHistorial(llamada.id, 'EDICION', detallesEdicion.join('\n'), req.user.id, t);
+      }
+    });
 
     res.json(await obtenerLlamada(llamada.id));
   } catch (error) {
@@ -534,18 +555,26 @@ exports.reasignarLlamada = async (req, res) => {
   try {
     const llamada = await LlamadaAdministrado.findByPk(req.params.id);
     if (!llamada) return res.status(404).json({ mensaje: 'Llamada no encontrada' });
+    // Solo gestores (admin, jefe, secretaria): es la misma regla que muestra el botón de reasignar en la interfaz.
+    if (!esGestor(req.user)) {
+      return res.status(403).json({ mensaje: 'Solo admin, jefe o secretaria pueden reasignar llamadas' });
+    }
     const idResponsable = parseInt(req.body.id_responsable, 10);
+    if (isNaN(idResponsable)) throw errorConEstado('Indique el nuevo responsable');
     const nuevo = await Usuario.findByPk(idResponsable, { attributes: ['id', 'nombre', 'apellido'] });
     if (!nuevo) return res.status(400).json({ mensaje: 'El usuario responsable no existe' });
 
     const anterior = await Usuario.findByPk(llamada.id_responsable, { attributes: ['nombre', 'apellido'] });
-    await llamada.update({ id_responsable: idResponsable, id_usuario_modificador: req.user.id });
-    await registrarHistorial(
-      llamada.id,
-      'REASIGNACION',
-      `De ${nombreCompleto(anterior)} a ${nombreCompleto(nuevo)}`,
-      req.user.id
-    );
+    await sequelize.transaction(async (t) => {
+      await llamada.update({ id_responsable: idResponsable, id_usuario_modificador: req.user.id }, { transaction: t });
+      await registrarHistorial(
+        llamada.id,
+        'REASIGNACION',
+        `De ${nombreCompleto(anterior)} a ${nombreCompleto(nuevo)}`,
+        req.user.id,
+        t
+      );
+    });
 
     res.json(await obtenerLlamada(llamada.id));
   } catch (error) {
@@ -569,7 +598,7 @@ const llamadaDeAccion = async (idAccionLlamada) => {
 exports.agregarAccion = async (req, res) => {
   try {
     const llamada = await LlamadaAdministrado.findByPk(req.params.id);
-    if (!llamada || !puedeVerLlamada(llamada, req.user)) {
+    if (!llamada) {
       return res.status(404).json({ mensaje: 'Llamada no encontrada' });
     }
     if (!puedeOperarLlamada(llamada, req.user)) {
@@ -596,7 +625,7 @@ exports.agregarAccion = async (req, res) => {
 exports.actualizarAccionLlamada = async (req, res) => {
   try {
     const { accion, llamada } = await llamadaDeAccion(req.params.id);
-    if (!accion || !llamada || !puedeVerLlamada(llamada, req.user)) {
+    if (!accion || !llamada) {
       return res.status(404).json({ mensaje: 'Acción no encontrada' });
     }
     if (!puedeOperarLlamada(llamada, req.user)) {
@@ -668,7 +697,7 @@ exports.subirArchivo = async (req, res) => {
     // Si no se describe el archivo, se usa su nombre.
     const descripcion = textoMayuscula(req.body.descripcion) || textoMayuscula(req.file.originalname);
     const { accion, llamada } = await llamadaDeAccion(req.params.id);
-    if (!accion || !llamada || !puedeVerLlamada(llamada, req.user)) {
+    if (!accion || !llamada) {
       fs.unlink(req.file.path, () => {});
       return res.status(404).json({ mensaje: 'Acción no encontrada' });
     }
@@ -700,7 +729,7 @@ exports.eliminarArchivo = async (req, res) => {
     const archivo = await ArchivoAccion.findByPk(req.params.id);
     if (!archivo) return res.status(404).json({ mensaje: 'Archivo no encontrado' });
     const { accion, llamada } = await llamadaDeAccion(archivo.id_accion_llamada);
-    if (!accion || !llamada || !puedeVerLlamada(llamada, req.user)) {
+    if (!accion || !llamada) {
       return res.status(404).json({ mensaje: 'Archivo no encontrado' });
     }
     if (!puedeOperarLlamada(llamada, req.user)) {
@@ -729,7 +758,7 @@ exports.editarArchivo = async (req, res) => {
     const archivo = await ArchivoAccion.findByPk(req.params.id);
     if (!archivo) return res.status(404).json({ mensaje: 'Archivo no encontrado' });
     const { accion, llamada } = await llamadaDeAccion(archivo.id_accion_llamada);
-    if (!accion || !llamada || !puedeVerLlamada(llamada, req.user)) {
+    if (!accion || !llamada) {
       return res.status(404).json({ mensaje: 'Archivo no encontrado' });
     }
     if (!puedeOperarLlamada(llamada, req.user)) {
@@ -764,5 +793,92 @@ exports.descargarArchivo = async (req, res) => {
     res.download(ruta, archivo.nombre_original);
   } catch (error) {
     res.status(500).json({ mensaje: error.message });
+  }
+};
+
+// ---------- Agenda del calendario (vista mensual, semanal y diaria) ----------
+// Mismos datos que el calendario, con búsqueda, responsable y tipo. El plazo se clasifica con la función central.
+const TOPE_AGENDA = 2000;
+const MAX_DIAS_AGENDA = 62;
+
+exports.calendarioVista = async (req, res) => {
+  try {
+    const desde = String(req.query.desde || '').slice(0, 10);
+    const hasta = String(req.query.hasta || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(desde) || !/^\d{4}-\d{2}-\d{2}$/.test(hasta)) {
+      return res.status(400).json({ mensaje: 'Indique el rango de fechas (desde y hasta)' });
+    }
+    const rangoDias = diasDesde(hasta, desde);
+    if (rangoDias < 0 || rangoDias > MAX_DIAS_AGENDA) {
+      return res.status(400).json({ mensaje: `El rango debe ser de 0 a ${MAX_DIAS_AGENDA} días` });
+    }
+
+    const porLlamada = req.query.campo === 'llamada';
+    const condiciones = [
+      porLlamada
+        ? { fecha_llamada: { [Op.between]: [`${desde} 00:00:00`, `${hasta} 23:59:59`] } }
+        : { fecha_respuesta: { [Op.between]: [desde, hasta] } },
+    ];
+    const responsable = parseInt(req.query.responsable, 10);
+    if (!isNaN(responsable)) condiciones.push({ id_responsable: responsable });
+    if (req.query.tipo === 'LLAMADA' || req.query.tipo === 'PRESENCIAL') condiciones.push({ tipo_atencion: req.query.tipo });
+    if (req.query.incluir_respondidas === 'false') condiciones.push({ respondido: false });
+    const texto = textoMayuscula(req.query.q);
+    if (texto) {
+      const like = { [Op.like]: `%${texto}%` };
+      condiciones.push({ [Op.or]: [{ cut: like }, { nombre_llamante: like }] });
+    }
+
+    const filas = await LlamadaAdministrado.findAll({
+      where: { [Op.and]: condiciones },
+      attributes: ['id', 'cut', 'nombre_llamante', 'motivo', 'tipo_atencion', 'fecha_llamada', 'fecha_respuesta', 'respondido', 'id_responsable'],
+      include: [{ model: Usuario, as: 'responsable', attributes: ['id', 'nombre', 'apellido'], required: false }],
+      order: [['fecha_respuesta', 'ASC'], ['id', 'ASC']],
+      limit: TOPE_AGENDA + 1,
+    });
+    const truncado = filas.length > TOPE_AGENDA;
+    const hoy = hoyLima();
+
+    const llamadas = filas.slice(0, TOPE_AGENDA).map((l) => {
+      const fechaLlamadaLima = aLima(l.fecha_llamada);
+      return {
+        id: l.id,
+        cut: l.cut,
+        nombre_llamante: l.nombre_llamante,
+        motivo: l.motivo,
+        tipo_atencion: l.tipo_atencion,
+        fecha_llamada: fechaLlamadaLima,
+        fecha_respuesta: l.fecha_respuesta,
+        dia: porLlamada ? fechaLlamadaLima.slice(0, 10) : l.fecha_respuesta ? String(l.fecha_respuesta).slice(0, 10) : null,
+        respondido: l.respondido,
+        situacion: l.respondido ? 'RESPONDIDA' : situacionDe(l.fecha_respuesta, hoy),
+        dias: l.fecha_respuesta ? diasDesde(l.fecha_respuesta, hoy) : null,
+        id_responsable: l.id_responsable,
+        responsable: l.responsable ? `${l.responsable.nombre} ${l.responsable.apellido}` : '',
+      };
+    });
+    res.json({ hoy, truncado, total: llamadas.length, llamadas });
+  } catch (error) {
+    console.error('[calendario/vista]', error);
+    res.status(500).json({ mensaje: 'No se pudo cargar el calendario' });
+  }
+};
+
+// Totales globales de plazo (no dependen del mes que se esté viendo).
+exports.calendarioResumen = async (req, res) => {
+  try {
+    const hoy = hoyLima();
+    const contar = (situacion) =>
+      LlamadaAdministrado.count({ where: { [Op.and]: [{ respondido: false }, condicionSituacion(situacion, hoy)] } });
+    const [vencidas, vencen_hoy, proximas, sin_plazo] = await Promise.all([
+      contar('VENCIDA'),
+      contar('VENCE_HOY'),
+      contar('PROXIMA'),
+      contar('SIN_PLAZO'),
+    ]);
+    res.json({ hoy, vencidas, vencen_hoy, proximas, sin_plazo, dias_proxima: DIAS_PROXIMA });
+  } catch (error) {
+    console.error('[calendario/resumen]', error);
+    res.status(500).json({ mensaje: 'No se pudo cargar el resumen' });
   }
 };

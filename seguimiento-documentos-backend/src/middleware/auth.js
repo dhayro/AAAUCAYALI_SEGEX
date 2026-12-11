@@ -7,8 +7,17 @@ exports.authenticateToken = (req, res, next) => {
 
   if (token == null) return res.status(401).json({ mensaje: 'Token de autenticación no proporcionado' });
 
-  jwt.verify(token, process.env.JWT_SECRET, (err, user) => {
+  jwt.verify(token, process.env.JWT_SECRET, async (err, user) => {
     if (err) return res.status(403).json({ mensaje: 'Token inválido o expirado' });
+    try {
+      // Se revisa en cada petición: un usuario desactivado pierde el acceso aunque su token no haya vencido.
+      const vigente = await Usuario.findByPk(user.id, { attributes: ['id', 'estado'] });
+      if (!vigente || !vigente.estado) {
+        return res.status(401).json({ mensaje: 'Sesión no válida: usuario inactivo o inexistente' });
+      }
+    } catch (error) {
+      return res.status(503).json({ mensaje: 'No se pudo verificar la sesión' });
+    }
     req.user = user;
     next();
   });

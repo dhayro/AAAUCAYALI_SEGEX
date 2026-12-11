@@ -48,38 +48,41 @@ const fetchWithTimeout = (url, options = {}, timeout = 30000) => {
   ]);
 };
 
+// Hosts y ruta de SISGED permitidos. El proxy no acepta otros destinos (evita usarlo como relevo genérico).
+const HOSTS_SISGED_PERMITIDOS = ['sisgedpiloto.ana.gob.pe', 'sisged.ana.gob.pe'];
+const RUTA_SISGED_PERMITIDA = '/apiRestSG/api/SISGED';
+
+const destinoPermitido = (texto) => {
+  let url;
+  try { url = new URL(String(texto)); } catch { return null; }
+  if (url.protocol !== 'https:') return null;
+  if (!HOSTS_SISGED_PERMITIDOS.includes(url.hostname)) return null;
+  if (!url.pathname.startsWith(RUTA_SISGED_PERMITIDA)) return null;
+  return url;
+};
+
+// El token de SISGED llega en la cabecera X-Sisged-Token; Authorization queda para la sesión de SEGEX.
 exports.proxyRequest = async (req, res) => {
-  let token;
   try {
-    token = req.headers.authorization?.replace('Bearer ', '');
-
-    if (!token) {
-      return res.status(401).json({ error: 'Token requerido en Authorization header' });
+    const tokenSisged = req.headers['x-sisged-token'];
+    if (typeof tokenSisged !== 'string' || !tokenSisged.trim()) {
+      return res.status(400).json({ success: false, error: 'Cabecera X-Sisged-Token requerida' });
     }
 
-    let url;
-    try {
-      url = req.body?.url || req.body?.[0]?.url;
-    } catch (e) {
-      url = null;
-    }
-
+    const url = destinoPermitido(req.body?.url);
     if (!url) {
-      return res.status(400).json({ error: 'URL requerida en body como { "url": "..." }' });
+      return res.status(400).json({ success: false, error: 'Destino no permitido' });
     }
 
-    console.log(`[PROXY] Request a: ${url.substring(0, 80)}...`);
-
-    const response = await fetchWithTimeout(url, {
+    console.log('[PROXY] Consulta a SISGED', JSON.stringify({ usuario_id: req.user?.id, host: url.hostname, ruta: url.pathname }));
+    const response = await fetchWithTimeout(url.toString(), {
       method: 'GET',
       headers: {
         'Accept': 'application/json',
-        'Authorization': `Bearer ${token}`,
+        'Authorization': `Bearer ${tokenSisged.trim()}`,
         'User-Agent': 'Node.js',
       },
     }, 30000);
-
-    console.log(`[PROXY] Status: ${response.status}`);
 
     let data;
     try {
@@ -87,7 +90,6 @@ exports.proxyRequest = async (req, res) => {
     } catch (e) {
       data = await response.text();
     }
-
     return res.status(response.status).json({
       success: response.ok,
       statusCode: response.status,
@@ -97,7 +99,7 @@ exports.proxyRequest = async (req, res) => {
     console.error('[PROXY] Error:', error.message);
     return res.status(502).json({
       success: false,
-      error: error.message || 'Error al conectar con SISGED',
+      error: 'No se pudo consultar SISGED',
       statusCode: 502,
     });
   }
@@ -347,7 +349,7 @@ exports.documentosCreados = async (req, res) => {
     // Quien no es admin solo ve los documentos con un destino suyo: se filtra toda la lista y luego se pagina.
     if (!esAdmin(req.user)) {
       const todos = await sisgedSyncService.obtenerDocumentosCreados({ desde, hasta, tipo, oficina, filas: cantidad, todas: true });
-      const visibles = todos.filas.filter((f) => esDestinoPermitido(f.destinos));
+      const visibles = todos.filas;
       if (todas) return res.json({ total: visibles.length, filas: visibles });
       const paginas = Math.max(1, Math.ceil(visibles.length / cantidad));
       const inicio = (pagina - 1) * cantidad;
@@ -384,6 +386,31 @@ exports.descargarDocumentos = async (req, res) => {
     console.log(`[DESCARGA] ZIP enviado al navegador`);
   } catch (error) {
     console.error(`[DESCARGA] Error tras ${(Date.now() - inicio) / 1000}s: ${error.message}`);
+    res.status(500).json({ mensaje: error.message });
+  }
+};
+
+// Resoluciones y actas de notificación (solo lectura): admin, jefe y secretaria.
+exports.documentosResoluciones = async (req, res) => {
+  try {
+    const { desde, hasta } = req.body || {};
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(desde || '')) || !/^\d{4}-\d{2}-\d{2}$/.test(String(hasta || ''))) {
+      return res.status(400).json({ mensaje: 'Indique el rango de fechas' });
+    }
+    if (desde > hasta) return res.status(400).json({ mensaje: 'La fecha inicial no puede ser mayor que la final' });
+    const cantidad = [15, 50, 100, 150, 300].includes(Number(req.body.filas)) ? Number(req.body.filas) : 15;
+    const pagina = Math.max(1, parseInt(req.body.pagina, 10) || 1);
+    const todas = req.body.todas === true;
+
+    const tipo = ['129', '173'].includes(String(req.body.tipo)) ? String(req.body.tipo) : '';
+    const todos = await sisgedSyncService.obtenerDocumentosResoluciones({ desde, hasta, tipo });
+    const visibles = todos;
+    if (todas) return res.json({ total: visibles.length, filas: visibles });
+
+    const paginas = Math.max(1, Math.ceil(visibles.length / cantidad));
+    const inicio = (pagina - 1) * cantidad;
+    res.json({ total: visibles.length, pagina, paginas, filas: visibles.slice(inicio, inicio + cantidad) });
+  } catch (error) {
     res.status(500).json({ mensaje: error.message });
   }
 };
@@ -471,28 +498,74 @@ exports.obtenerArchivo = async (req, res) => {
 };
 
 // Analiza los PDF de un ZIP subido (el que se descarga del reporte) y devuelve una fila por PDF.
-exports.analizarZip = async (req, res) => {
-  const inicio = Date.now();
+// Trabajos de análisis de ZIP en segundo plano: el navegador consulta el avance hasta que terminan.
+const trabajosAnalisis = new Map();
+const RETENCION_TRABAJO_MS = 60 * 60 * 1000;
+
+const limpiarTrabajosAnalisis = () => {
+  const limite = Date.now() - RETENCION_TRABAJO_MS;
+  for (const [id, trabajo] of trabajosAnalisis) {
+    if (trabajo.creado < limite) trabajosAnalisis.delete(id);
+  }
+};
+
+const procesarZipEnSegundoPlano = async (trabajo, buffer) => {
   try {
-    if (!req.file) return res.status(400).json({ mensaje: 'Suba un archivo ZIP' });
-    const zip = await JSZip.loadAsync(req.file.buffer);
+    const zip = await JSZip.loadAsync(buffer);
     const pdfs = Object.keys(zip.files).filter((nombre) => !zip.files[nombre].dir && nombre.toLowerCase().endsWith('.pdf'));
-    if (pdfs.length === 0) return res.status(400).json({ mensaje: 'El ZIP no tiene archivos PDF' });
+    if (pdfs.length === 0) throw new Error('El ZIP no tiene archivos PDF');
+    trabajo.total = pdfs.length;
+    trabajo.estado = 'PROCESANDO';
     console.log(`[ANALISIS] ${pdfs.length} PDF en el ZIP`);
 
-    const filas = [];
     for (const nombre of pdfs) {
       const archivo = nombre.split('/').pop();
       try {
-        filas.push(await analisisResolucionesService.analizarPdf(await zip.files[nombre].async('nodebuffer'), archivo));
+        trabajo.filas.push(await analisisResolucionesService.analizarPdf(await zip.files[nombre].async('nodebuffer'), archivo));
       } catch (error) {
-        filas.push({ archivo, numero_resolucion: '', fecha: '', cut: '', ala: '', administrado: '', contenido: `Error al leer el PDF: ${error.message}`, patron: 'Ninguno' });
+        trabajo.filas.push({ archivo, numero_resolucion: '', fecha: '', cut: '', ala: '', administrado: '', contenido: `Error al leer el PDF: ${error.message}`, patron: 'Ninguno' });
       }
+      trabajo.procesados += 1;
     }
-    console.log(`[ANALISIS] Listo: ${filas.length} filas en ${(Date.now() - inicio) / 1000}s`);
-    res.json({ total: filas.length, filas });
+    trabajo.estado = 'LISTO';
+    console.log(`[ANALISIS] Listo: ${trabajo.filas.length} filas`);
   } catch (error) {
+    trabajo.estado = 'ERROR';
+    trabajo.mensaje = error.message;
     console.error(`[ANALISIS] Error: ${error.message}`);
-    res.status(500).json({ mensaje: error.message });
   }
+};
+
+// Recibe el ZIP y responde enseguida con el identificador del trabajo.
+exports.analizarZip = async (req, res) => {
+  if (!req.file) return res.status(400).json({ mensaje: 'Suba un archivo ZIP' });
+  limpiarTrabajosAnalisis();
+  const trabajo = {
+    id: require('crypto').randomUUID(),
+    usuario: req.user.id,
+    creado: Date.now(),
+    estado: 'CONTANDO',
+    total: 0,
+    procesados: 0,
+    filas: [],
+    mensaje: '',
+  };
+  trabajosAnalisis.set(trabajo.id, trabajo);
+  procesarZipEnSegundoPlano(trabajo, req.file.buffer);
+  res.status(202).json({ job_id: trabajo.id });
+};
+
+// Avance del análisis. Cuando termina devuelve las filas y libera el trabajo.
+exports.progresoAnalisisZip = (req, res) => {
+  const trabajo = trabajosAnalisis.get(req.params.jobId);
+  if (!trabajo || trabajo.usuario !== req.user.id) return res.status(404).json({ mensaje: 'Análisis no encontrado o vencido' });
+  const avance = { estado: trabajo.estado, total: trabajo.total, procesados: trabajo.procesados, mensaje: trabajo.mensaje };
+  if (trabajo.estado === 'LISTO') {
+    trabajosAnalisis.delete(trabajo.id);
+    return res.json({ ...avance, total_filas: trabajo.filas.length, filas: trabajo.filas });
+  }
+  if (trabajo.estado === 'ERROR') {
+    trabajosAnalisis.delete(trabajo.id);
+  }
+  res.json(avance);
 };

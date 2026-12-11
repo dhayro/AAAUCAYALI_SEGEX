@@ -360,6 +360,10 @@ exports.loginUsuario = async (req, res) => {
     const { usuario, password } = req.body;
     const user = await Usuario.findOne({ where: { usuario } });
     if (user && await bcrypt.compare(password, user.password)) {
+      // Un usuario desactivado no puede iniciar sesión.
+      if (!user.estado) {
+        return res.status(403).json({ mensaje: 'Usuario inactivo. Contacte al administrador.' });
+      }
       const token = jwt.sign(
         { 
           id: user.id, 
