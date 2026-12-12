@@ -77,4 +77,20 @@ exports.audioAlertaPlazo = async (req, res) => {
   }
 };
 
-// GET /api/dashboard/monitor-llamadas/avisos/:id/voz (requiere sesión)
+// GET /api/dashboard/monitor-llamadas/recordatorio/:id/voz (requiere sesión)
+// Recordatorio de la campana: CUT, asignado, fecha, estado del plazo y motivo, leídos desde la base de datos.
+exports.audioRecordatorio = async (req, res) => {
+  const id = vozService.validarCodigo(req.params.id);
+  if (!id) return res.status(400).json({ mensaje: 'Identificador de llamada inválido' });
+  try {
+    const llamada = await LlamadaAdministrado.findByPk(id, {
+      attributes: ['id', 'cut', 'motivo', 'fecha_llamada', 'fecha_respuesta', 'respondido'],
+      include: INCLUDE_RESPONSABLE,
+    });
+    if (!llamada) return res.status(404).json({ mensaje: 'Llamada no encontrada' });
+    const texto = campanaService.construirTextoCampana(llamada.get({ plain: true }), llamada.responsable, 'Recordatorio');
+    await enviarArchivo(texto, res);
+  } catch (error) {
+    errorVoz(res, error);
+  }
+};

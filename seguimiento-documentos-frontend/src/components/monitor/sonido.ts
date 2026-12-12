@@ -175,6 +175,19 @@ export const avisarNuevaLlamada = async (codigo: number): Promise<ResultadoSonid
   return sonarVoz(() => obtenerUrlCacheada(urlsVoz, codigo, `/dashboard/monitor-llamadas/voz/${codigo}`), "nueva");
 };
 
+// Recordatorio de campana: misma cola y mismo formato de tarjeta; la voz dice "Recordatorio" y no "Nueva llamada".
+const urlsRecordatorio = new Map<number, string>();
+
+export const avisarRecordatorio = async (idLlamada: number): Promise<ResultadoSonido> => {
+  if (!leerPreferenciasSonido().voz) return reproducir("nueva");
+  const bloqueo = bloqueoSonido();
+  if (bloqueo) return bloqueo;
+  return sonarVoz(
+    () => obtenerUrlCacheada(urlsRecordatorio, idLlamada, `/dashboard/monitor-llamadas/recordatorio/${idLlamada}/voz`),
+    "nueva",
+  );
+};
+
 // Alerta de plazo con voz (vencida, vence hoy, próxima). Si la voz está apagada, suena el tono de esa alerta.
 export const avisarAlertaVoz = async (idLlamada: number, tipo: TipoSonido): Promise<ResultadoSonido> => {
   if (!leerPreferenciasSonido().voz) return reproducir(tipo);

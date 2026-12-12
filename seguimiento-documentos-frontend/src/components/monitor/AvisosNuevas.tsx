@@ -4,6 +4,8 @@ import { nombreResponsable, tipoTexto } from "./presentacion";
 export interface AvisoNueva {
   clave: string;
   llamada: LlamadaBase & { fecha_registro?: string };
+  // Título de la tarjeta. Por defecto "Nueva llamada registrada"; los recordatorios de campana usan "Recordatorio".
+  encabezado?: string;
 }
 
 interface Props {
@@ -17,7 +19,7 @@ export default function AvisosNuevas({ avisos, onAbrir, onCerrar }: Props) {
   if (avisos.length === 0) return null;
   return (
     <div className="pointer-events-none fixed inset-x-0 top-3 z-[60] flex flex-col items-center gap-3 px-3" aria-live="polite">
-      {avisos.map(({ clave, llamada: l }) => (
+      {avisos.map(({ clave, llamada: l, encabezado }) => (
         <div
           key={clave}
           className="pointer-events-auto w-full max-w-xl rounded-2xl border-s-[10px] border-blue-light-500 bg-white p-5 shadow-theme-xl ring-1 ring-gray-200 dark:bg-gray-800 dark:ring-gray-700"
@@ -25,7 +27,7 @@ export default function AvisosNuevas({ avisos, onAbrir, onCerrar }: Props) {
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
               <div className="text-sm font-bold uppercase tracking-wide text-blue-light-600 dark:text-blue-light-400">
-                Nueva llamada registrada · {tipoTexto(l.tipo_atencion)}
+                {encabezado ?? "Nueva llamada registrada"} · {tipoTexto(l.tipo_atencion)}
               </div>
               <div className="truncate text-2xl font-bold text-gray-900 dark:text-white">{l.nombre_llamante}</div>
               <div className="text-lg text-gray-700 dark:text-gray-300">

@@ -22,6 +22,7 @@ import {
   latirLiderazgo,
   reclamarLiderazgo,
   avisarNuevaLlamada,
+  avisarRecordatorio,
   avisarAlertaVoz,
   intervaloLatido,
   type ResultadoSonido,
@@ -256,12 +257,12 @@ export default function MonitorLlamadas() {
         // Al abrir la página no se repiten campanas que ya estaban pendientes.
         if (primera) return;
         setAvisos((previos) =>
-          [...previos, ...nuevos.map((a) => ({ clave: `campana-${a.id}`, llamada: a.llamada }))].slice(-MAXIMO_AVISOS_SIMULTANEOS)
+          [...previos, ...nuevos.map((a) => ({ clave: `campana-${a.id}`, llamada: a.llamada, encabezado: "Recordatorio" }))].slice(-MAXIMO_AVISOS_SIMULTANEOS)
         );
         // Cada aviso entra en la cola de voz (misma voz que una llamada nueva) y su tarjeta sale al terminar de leerse.
         for (const aviso of nuevos) {
           const clave = `campana-${aviso.id}`;
-          avisarNuevaLlamada(aviso.llamada.id).then((resultado) => {
+          avisarRecordatorio(aviso.llamada.id).then((resultado) => {
             registrarSonido(resultado);
             const conVoz = leerPreferenciasSonido().voz;
             if (resultado === "sonado" && conVoz) quitarAviso(clave);

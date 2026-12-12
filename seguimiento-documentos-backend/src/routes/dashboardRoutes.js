@@ -44,5 +44,7 @@ router.get('/monitor-llamadas/voz/:codigo', authenticateToken, require('../contr
 // Alerta de plazo con voz (vencida, vence hoy, próxima).
 router.get('/monitor-llamadas/alerta/:id/voz', authenticateToken, require('../controllers/vozController').audioAlertaPlazo);
 router.get('/monitor-llamadas/avisos', authenticateToken, require('../controllers/vozController').avisosCampana);
+// Recordatorio de campana (voz con la palabra "Recordatorio").
+router.get('/monitor-llamadas/recordatorio/:id/voz', authenticateToken, require('../controllers/vozController').audioRecordatorio);
 
 module.exports = router;
