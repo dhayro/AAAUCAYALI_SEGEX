@@ -2,7 +2,7 @@
 // No se guarda en la base de datos: vive en memoria y expira solo.
 const { hoyLima } = require('../utils/fechas');
 const { situacionDe, diasDesde } = require('../utils/plazoLlamadas');
-const { limpiar } = require('./vozService');
+const { limpiar, deletrearCut } = require('./vozService');
 
 const DURACION_MS = 15 * 60 * 1000;
 const MAXIMO = 50;
@@ -32,14 +32,15 @@ const estadoPlazo = (llamada, hoy) => {
 };
 
 // Texto que se lee en voz alta. No incluye el nombre de quien llama.
-const construirTextoCampana = (llamada, responsable) => {
+// prefijo: "Atención" para la campana o "Alerta de plazo" para las alertas del monitor.
+const construirTextoCampana = (llamada, responsable, prefijo = 'Atención') => {
   const hoy = hoyLima();
-  const cut = limpiar(llamada.cut, 40) || 'sin CUT';
+  const cut = deletrearCut(limpiar(llamada.cut, 40) || 'sin CUT');
   const asignado = responsable ? limpiar(`${responsable.nombre} ${responsable.apellido}`, 80) : '';
   const motivo = limpiar(llamada.motivo, 200) || 'sin motivo';
   const fecha = fechaLarga(String(llamada.fecha_llamada).slice(0, 10));
   const parteAsignada = asignado ? `Asignada a ${asignado}.` : 'Sin responsable asignado.';
-  return `Atención. Llamada con CUT ${cut}, registrada el ${fecha}. ${parteAsignada} ${estadoPlazo(llamada, hoy)} Motivo: ${motivo}.`;
+  return `${prefijo}. ${parteAsignada} CUT ${cut}. Llamada registrada el ${fecha}. ${estadoPlazo(llamada, hoy)} Motivo: ${motivo}.`;
 };
 
 const avisos = [];

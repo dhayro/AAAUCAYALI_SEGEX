@@ -12,6 +12,8 @@ const CONFIG = {
   cacheDir: process.env.VOZ_CACHE_DIR || path.join(__dirname, '../../cache-voz'),
   timeoutMs: Number(process.env.PIPER_TIMEOUT_MS) || 15000,
   maxArchivos: Number(process.env.VOZ_CACHE_MAX) || 500,
+  // Velocidad de habla (más alto = más lento). Para que el CUT y los datos se puedan anotar.
+  velocidad: Number(process.env.PIPER_LENGTH_SCALE) || 1.2,
 };
 
 // Plantilla cerrada. Los datos llegan de la base y se limpian antes de leerlos.
@@ -23,13 +25,21 @@ const limpiar = (valor, maximo) =>
     .trim()
     .slice(0, maximo);
 
+// El CUT se deletrea dígito por dígito para que se pueda anotar: "92142-2026" -> "nueve, dos, uno, cuatro, dos, guion, ...".
+const PALABRAS_DIGITO = ['cero', 'uno', 'dos', 'tres', 'cuatro', 'cinco', 'seis', 'siete', 'ocho', 'nueve'];
+const deletrearCut = (cut) =>
+  String(cut)
+    .split('')
+    .map((c) => (/\d/.test(c) ? PALABRAS_DIGITO[Number(c)] : c === '-' ? 'guion' : c === '/' ? 'barra' : c))
+    .join(', ');
+
 // datos: { cut, asignado, motivo } — asignado es el nombre del responsable (no quien llama).
 const construirTexto = ({ cut, asignado, motivo }) => {
   const cutLimpio = limpiar(cut, 40) || 'sin CUT';
   const asignadoLimpio = limpiar(asignado, 80);
   const motivoLimpio = limpiar(motivo, 200) || 'sin motivo';
   const parteAsignada = asignadoLimpio ? `Asignada a ${asignadoLimpio}.` : 'Sin responsable asignado.';
-  return `Nueva llamada registrada. CUT ${cutLimpio}. ${parteAsignada} Motivo: ${motivoLimpio}.`;
+  return `Nueva llamada registrada. ${parteAsignada} CUT ${deletrearCut(cutLimpio)}. Motivo: ${motivoLimpio}.`;
 };
 
 // Acepta solo enteros positivos de hasta 9 cifras.
@@ -57,7 +67,12 @@ const pendientes = new Map();
 
 const generarWav = (texto, destino) =>
   new Promise((resolve, reject) => {
-    const proc = spawn(CONFIG.python, ['-m', 'piper', '-m', CONFIG.modelo, '-f', destino], { windowsHide: true });
+    // PYTHONUTF8 evita que la "ñ" y las tildes se lean mal en Windows.
+    const proc = spawn(
+      CONFIG.python,
+      ['-m', 'piper', '-m', CONFIG.modelo, '--length-scale', String(CONFIG.velocidad), '-f', destino],
+      { windowsHide: true, env: { ...process.env, PYTHONUTF8: '1' } }
+    );
     let stderr = '';
     const timer = setTimeout(() => { proc.kill(); reject(Object.assign(new Error('Tiempo de generación excedido'), { status: 504 })); }, CONFIG.timeoutMs);
     proc.stderr.on('data', (d) => { stderr += d.toString(); if (stderr.length > 4000) stderr = stderr.slice(-4000); });
@@ -88,7 +103,7 @@ const audioDeTexto = (texto) => {
   if (!configurada()) {
     return Promise.reject(Object.assign(new Error('Voz no configurada'), { status: 503 }));
   }
-  const clave = crypto.createHash('sha256').update(`${CONFIG.modelo}|${texto}`).digest('hex');
+  const clave = crypto.createHash('sha256').update(`${CONFIG.modelo}|${CONFIG.velocidad}|${texto}`).digest('hex');
   const archivo = path.resolve(CONFIG.cacheDir, `${clave}.wav`);
   fs.mkdirSync(CONFIG.cacheDir, { recursive: true });
 
@@ -121,4 +136,4 @@ const audioDeTexto = (texto) => {
 
 const obtenerAudio = (datos) => audioDeTexto(construirTexto(datos));
 
-module.exports = { obtenerAudio, audioDeTexto, validarCodigo, construirTexto, limpiar, configurada, CONFIG };
+module.exports = { obtenerAudio, audioDeTexto, validarCodigo, construirTexto, deletrearCut, limpiar, configurada, CONFIG };

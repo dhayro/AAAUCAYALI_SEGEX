@@ -59,6 +59,24 @@ exports.avisosCampana = (req, res) => {
   res.json({ avisos: campanaService.desde(desde) });
 };
 
+// GET /api/dashboard/monitor-llamadas/alerta/:id/voz (requiere sesión)
+// Alerta de plazo (vencida, vence hoy, próxima): el estado se calcula en el servidor, no se toma del navegador.
+exports.audioAlertaPlazo = async (req, res) => {
+  const id = vozService.validarCodigo(req.params.id);
+  if (!id) return res.status(400).json({ mensaje: 'Identificador de llamada inválido' });
+  try {
+    const llamada = await LlamadaAdministrado.findByPk(id, {
+      attributes: ['id', 'cut', 'motivo', 'fecha_llamada', 'fecha_respuesta', 'respondido'],
+      include: INCLUDE_RESPONSABLE,
+    });
+    if (!llamada) return res.status(404).json({ mensaje: 'Llamada no encontrada' });
+    const texto = campanaService.construirTextoCampana(llamada.get({ plain: true }), llamada.responsable, 'Alerta de plazo');
+    await enviarArchivo(texto, res);
+  } catch (error) {
+    errorVoz(res, error);
+  }
+};
+
 // GET /api/dashboard/monitor-llamadas/avisos/:id/voz (requiere sesión)
 exports.audioAvisoCampana = async (req, res) => {
   const id = vozService.validarCodigo(req.params.id);

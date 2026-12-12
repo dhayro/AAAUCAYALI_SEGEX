@@ -21,9 +21,9 @@ import {
   cerrarAudio,
   latirLiderazgo,
   reclamarLiderazgo,
-  reproducir,
   avisarNuevaLlamada,
   avisarCampana,
+  avisarAlertaVoz,
   intervaloLatido,
   type ResultadoSonido,
 } from "@/components/monitor/sonido";
@@ -197,9 +197,10 @@ export default function MonitorLlamadas() {
         const texto = `Alertas de plazo: ${partes.join(", ")}`;
         if (nuevasVencidas.length) toast.error(texto, { duration: 10000 });
         else toast.warning(texto, { duration: 8000 });
-        registrarSonido(
-          reproducir(nuevasVencidas.length ? "vencida" : nuevasHoy.length ? "venceHoy" : "proxima")
-        );
+        // La voz anuncia la alerta más urgente del lote (la primera de vencidas, luego vence hoy, luego próximas).
+        const alertaPrincipal = nuevasVencidas[0] ?? nuevasHoy[0] ?? nuevasProximas[0];
+        const tipoPrincipal = nuevasVencidas.length ? "vencida" : nuevasHoy.length ? "venceHoy" : "proxima";
+        if (alertaPrincipal) avisarAlertaVoz(alertaPrincipal.id, tipoPrincipal).then(registrarSonido);
       }
     },
     [registrarSonido]
@@ -760,11 +761,11 @@ export default function MonitorLlamadas() {
       </div>
 
       {campanas.length > 0 && (
-        <div className="mb-3 space-y-2" role="status" aria-live="polite">
+        <div className="fixed right-4 top-24 z-50 w-[min(28rem,calc(100vw-2rem))] space-y-2" role="status" aria-live="polite">
           {campanas.map((c) => (
             <div
               key={c.id}
-              className="flex items-start justify-between gap-3 rounded-xl border-2 border-amber-500 bg-amber-50 p-4 text-amber-900 dark:bg-amber-500/10 dark:text-amber-200"
+              className="flex items-start justify-between gap-3 rounded-xl border-2 border-amber-500 bg-amber-50 p-4 text-amber-900 shadow-xl dark:bg-gray-900 dark:text-amber-200"
             >
               <p className="text-base font-semibold">{c.texto}</p>
               <button

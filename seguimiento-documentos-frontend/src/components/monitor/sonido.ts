@@ -180,3 +180,35 @@ export const avisarCampana = async (idAviso: number): Promise<ResultadoSonido> =
     return reproducir("nueva");
   }
 };
+
+// Alerta de plazo con voz (vencida, vence hoy, próxima). Si la voz está apagada, suena el tono de esa alerta.
+const urlsAlerta = new Map<number, string>();
+
+export const avisarAlertaVoz = async (idLlamada: number, tipo: TipoSonido): Promise<ResultadoSonido> => {
+  const prefs = leerPreferenciasSonido();
+  if (!prefs.activo) return "omitido";
+  if (prefs.silencioHasta && Date.now() < prefs.silencioHasta) return "omitido";
+  if (!soyLider()) return "omitido";
+  if (!contexto || contexto.state !== "running") return "bloqueado";
+  if (!prefs.voz) return reproducir(tipo);
+  try {
+    let url = urlsAlerta.get(idLlamada);
+    if (!url) {
+      const respuesta = await api.get(`/dashboard/monitor-llamadas/alerta/${idLlamada}/voz`, { responseType: "blob", timeout: 30000 });
+      url = URL.createObjectURL(respuesta.data as Blob);
+      urlsAlerta.set(idLlamada, url);
+      if (urlsAlerta.size > MAXIMO_VOCES_EN_MEMORIA) {
+        const [primera, urlPrimera] = urlsAlerta.entries().next().value as [number, string];
+        URL.revokeObjectURL(urlPrimera);
+        urlsAlerta.delete(primera);
+      }
+    }
+    vozEnCurso?.pause();
+    vozEnCurso = new Audio(url);
+    await vozEnCurso.play();
+    ultimoSonido = Date.now();
+    return "sonado";
+  } catch {
+    return reproducir(tipo);
+  }
+};
