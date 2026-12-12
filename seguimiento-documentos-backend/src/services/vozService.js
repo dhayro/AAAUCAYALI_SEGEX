@@ -27,11 +27,48 @@ const limpiar = (valor, maximo) =>
 
 // El CUT se deletrea dígito por dígito para que se pueda anotar: "92142-2026" -> "nueve, dos, uno, cuatro, dos, guion, ...".
 const PALABRAS_DIGITO = ['cero', 'uno', 'dos', 'tres', 'cuatro', 'cinco', 'seis', 'siete', 'ocho', 'nueve'];
-const deletrearCut = (cut) =>
-  String(cut)
-    .split('')
-    .map((c) => (/\d/.test(c) ? PALABRAS_DIGITO[Number(c)] : c === '-' ? 'guion' : c === '/' ? 'barra' : c))
+const UNIDADES = PALABRAS_DIGITO;
+const ESPECIALES = ['diez', 'once', 'doce', 'trece', 'catorce', 'quince', 'dieciséis', 'diecisiete', 'dieciocho', 'diecinueve',
+  'veinte', 'veintiuno', 'veintidós', 'veintitrés', 'veinticuatro', 'veinticinco', 'veintiséis', 'veintisiete', 'veintiocho', 'veintinueve'];
+const DECENAS = ['', '', '', 'treinta', 'cuarenta', 'cincuenta', 'sesenta', 'setenta', 'ochenta', 'noventa'];
+const CENTENAS = ['', 'ciento', 'doscientos', 'trescientos', 'cuatrocientos', 'quinientos', 'seiscientos', 'setecientos', 'ochocientos', 'novecientos'];
+const hasta99 = (n) => {
+  if (n < 10) return UNIDADES[n];
+  if (n < 30) return ESPECIALES[n - 10];
+  const u = n % 10;
+  return u ? `${DECENAS[Math.floor(n / 10)]} y ${UNIDADES[u]}` : DECENAS[Math.floor(n / 10)];
+};
+const hasta999 = (n) => {
+  if (n === 100) return 'cien';
+  const c = Math.floor(n / 100);
+  const r = n % 100;
+  return [c ? CENTENAS[c] : '', r ? hasta99(r) : ''].filter(Boolean).join(' ');
+};
+// Número en español para años de cuatro cifras: 2026 -> "dos mil veintiséis".
+const numeroALetras = (n) => {
+  const miles = Math.floor(n / 1000);
+  const resto = n % 1000;
+  return [miles ? (miles === 1 ? 'mil' : `${hasta999(miles)} mil`) : '', resto ? hasta999(resto) : ''].filter(Boolean).join(' ');
+};
+
+// Deletrea el CUT para anotarlo. Lo que va después del guion (el año) se dice completo.
+// "92142-2026" -> "nueve, dos, uno, cuatro, dos, guion, dos mil veintiséis".
+const deletrearCut = (cut) => {
+  const partes = String(cut).split(/(-|\/)/);
+  return partes
+    .map((parte, i) => {
+      if (parte === '-') return 'guion';
+      if (parte === '/') return 'barra';
+      if (!parte) return '';
+      if (i > 0 && partes[i - 1] === '-' && /^\d{4}$/.test(parte)) return numeroALetras(Number(parte));
+      return parte
+        .split('')
+        .map((c) => (/\d/.test(c) ? UNIDADES[Number(c)] : c))
+        .join(', ');
+    })
+    .filter(Boolean)
     .join(', ');
+};
 
 // datos: { cut, asignado, motivo } — asignado es el nombre del responsable (no quien llama).
 const construirTexto = ({ cut, asignado, motivo }) => {
