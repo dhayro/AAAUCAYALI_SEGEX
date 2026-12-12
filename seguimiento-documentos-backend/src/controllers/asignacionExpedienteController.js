@@ -5,7 +5,7 @@ const HistorialAsignacion = require('../models/HistorialAsignacion');
 const Usuario = require('../models/Usuario');
 const Cargo = require('../models/Cargo');
 const { hoyLima, esFechaValida, sumarDiasCalendario } = require('../utils/fechas');
-const { resumenPorAsignacion, aLima } = require('../services/estadoRespuestaService');
+const { resumenPorAsignacion, aLima, estadoOperativo, esReasignada } = require('../services/estadoRespuestaService');
 const { cabezaDeCadena, puedeVerCadena } = require('../services/cadenaAsignacionService');
 
 const parseBoolean = (value) => value === true || value === 'true' || value === 1 || value === '1';
@@ -44,9 +44,8 @@ const obtenerConRelaciones = (id) => AsignacionExpediente.findByPk(id, { include
 const PERFILES_VER_TODAS = ['admin', 'jefe', 'secretaria'];
 const ESTADOS_LISTADO = ['SIN_RESPUESTA', 'POR_EVALUAR', 'RESPONDIDA', 'OBSERVADA', 'CERRADA', 'REASIGNADA'];
 
-// Estado de la asignación: una vez que tiene respuestas (o fue reasignada), ya no se edita ni se desactiva.
 const estadoActual = async (asignacion) =>
-  asignacion.motivo_cierre ? 'REASIGNADA' : (await resumenPorAsignacion([asignacion.id])).get(asignacion.id).estado;
+  estadoOperativo(asignacion, (await resumenPorAsignacion([asignacion.id])).get(asignacion.id).estado);
 const mensajeNoEditable = 'No se puede modificar una asignación que ya tiene respuestas, está reasignada o cerrada';
 const puedeVerTodas = (usuario) => PERFILES_VER_TODAS.includes(usuario.perfil);
 // Incluye la cadena de reasignaciones: el dueño actual ve lo que subió el anterior.
@@ -102,20 +101,22 @@ exports.obtenerTodas = async (req, res) => {
     // así los contadores son reales y el filtro de estado funciona antes de paginar.
     const todas = await AsignacionExpediente.findAll({
       where: whereClause,
-      attributes: ['id', 'motivo_cierre'],
+      attributes: ['id', 'motivo_cierre', 'id_asignacion_anterior'],
       order: orden,
       raw: true,
     });
     const resumen = await resumenPorAsignacion(todas.map((a) => a.id));
-    // Una asignación reasignada se muestra como tal, aunque tenga respuestas (su cumplimiento ya quedó cerrado).
-    const estadoDe = (a) => (a.motivo_cierre ? 'REASIGNADA' : resumen.get(a.id).estado);
+    const estadoDe = (a) => estadoOperativo(a, resumen.get(a.id).estado);
     const contadores = Object.fromEntries(ESTADOS_LISTADO.map((e) => [e, 0]));
     todas.forEach((a) => {
       contadores[estadoDe(a)] += 1;
+      if (esReasignada(a)) contadores.REASIGNADA += 1;
     });
 
     const filtroRespuesta = normalizarTexto(req.query.estado_respuesta);
-    const filtradas = filtroRespuesta ? todas.filter((a) => estadoDe(a) === filtroRespuesta) : todas;
+    const filtradas = filtroRespuesta
+      ? todas.filter((a) => (filtroRespuesta === 'REASIGNADA' ? esReasignada(a) : estadoDe(a) === filtroRespuesta))
+      : todas;
     const count = filtradas.length;
     const idsPagina = filtradas.slice(offset, offset + limit).map((a) => a.id);
     const rows = idsPagina.length
@@ -144,7 +145,7 @@ exports.obtenerTodas = async (req, res) => {
         return {
           ...a.get({ plain: true }),
           rechazos_previos: rechazosPorAsignacion[a.id] || 0,
-          respuesta: { ...r, estado: estadoDe(a), ultima_respuesta: aLima(r.ultima_respuesta), evaluacion },
+          respuesta: { ...r, estado: estadoDe(a), reasignada: esReasignada(a), ultima_respuesta: aLima(r.ultima_respuesta), evaluacion },
         };
       }),
       totalAsignaciones: count,
@@ -589,6 +590,11 @@ exports.reasignar = async (req, res) => {
       throw errorConEstado('Esta asignación ya fue reasignada');
     }
     if (!actual.estado) throw errorConEstado('La asignación está inactiva');
+    // Gestores o el dueño de la asignación; una asignación ya aprobada (cerrada) no se reasigna.
+    if (!puedeVerTodas(req.user) && actual.id_usuario !== req.user.id) {
+      return res.status(403).json({ mensaje: 'Solo puede reasignar sus propias asignaciones' });
+    }
+    if ((await estadoActual(actual)) === 'CERRADA') throw errorConEstado('Esta asignación ya está cerrada');
 
     const nuevoUsuario = await validarUsuario(req.body.id_usuario);
     if (nuevoUsuario === actual.id_usuario) throw errorConEstado('La asignación ya está a cargo de ese usuario');

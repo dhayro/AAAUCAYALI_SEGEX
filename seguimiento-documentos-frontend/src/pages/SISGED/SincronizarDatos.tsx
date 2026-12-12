@@ -8,7 +8,7 @@ export default function SincronizarDatos() {
   const [showForm, setShowForm] = useState(false);
   const [endpoint, setEndpoint] = useState('general');
   const [viewMode, setViewMode] = useState<'json' | 'table'>('table');
-  const [currentPage, setCurrentPage] = useState(1);
+  const [, setCurrentPage] = useState(1);
   const [recordsPerPage, setRecordsPerPage] = useState(15);
   const [showTrazabilidadModal, setShowTrazabilidadModal] = useState(false);
   const [trazabilidadData, setTrazabilidadData] = useState<any>(null);

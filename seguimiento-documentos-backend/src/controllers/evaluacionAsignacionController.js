@@ -95,10 +95,13 @@ exports.evaluar = async (req, res) => {
     if (actual.estado === ESTADOS.CERRADA) throw errorConEstado('La asignación ya está cerrada');
 
     const resultado = String(req.body.resultado || '').trim().toUpperCase();
-    if (!['APROBADA', 'OBSERVADA'].includes(resultado)) {
+    if (!['APROBADA', 'OBSERVADA', 'PROYECTADA'].includes(resultado)) {
       throw errorConEstado('Indique si la respuesta se aprueba o se observa');
     }
     const observacion = textoMayuscula(req.body.observacion);
+    if (resultado === 'PROYECTADA' && !observacion) {
+      throw errorConEstado('Escriba la respuesta o pantallazo que confirma lo proyectado');
+    }
     if (resultado === 'OBSERVADA' && !observacion) {
       throw errorConEstado('Describa qué debe corregir o completar la respuesta');
     }
@@ -114,7 +117,7 @@ exports.evaluar = async (req, res) => {
     await registrarEvento(
       asignacion.id,
       req.user.id,
-      resultado === 'APROBADA' ? 'EVALUACION_APROBADA' : 'EVALUACION_OBSERVADA',
+      resultado === 'APROBADA' ? 'EVALUACION_APROBADA' : resultado === 'PROYECTADA' ? 'EVALUACION_PROYECTADA' : 'EVALUACION_OBSERVADA',
       observacion || (resultado === 'APROBADA' ? 'RESPUESTA APROBADA' : null)
     );
 

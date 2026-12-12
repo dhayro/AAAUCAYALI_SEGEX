@@ -46,7 +46,7 @@ const visibleParaPerfil = (items: NavItem[]) => {
       .map((item) => (item.subItems ? { ...item, subItems: item.subItems.filter((sub) => MENUS_PERSONAL.includes(sub.key ?? "")) } : item));
   }
   // Subopciones solo para el admin.
-  const soloAdmin = ["reporte-documentos-sisged"];
+  const soloAdmin = ["reporte-documentos-sisged", "reporte-usuarios-sisged"];
   return items
     .filter((item) => (!item.gestoresOnly || puedeGestionarAsignaciones()) && (!item.adminOnly || perfilActual() === "admin"))
     .map((item) =>
@@ -193,6 +193,16 @@ const navItems: NavItem[] = [
         name: "Documentos creados en SISGED",
         key: "reporte-documentos-sisged",
         path: "/reporte-documentos-sisged",
+      },
+      {
+        name: "Resoluciones y actas (SISGED)",
+        key: "documentos-resoluciones-sisged",
+        path: "/documentos-resoluciones-sisged",
+      },
+      {
+        name: "Usuarios de SISGED por periodo",
+        key: "reporte-usuarios-sisged",
+        path: "/reporte-usuarios-sisged",
       },
     ],
   },

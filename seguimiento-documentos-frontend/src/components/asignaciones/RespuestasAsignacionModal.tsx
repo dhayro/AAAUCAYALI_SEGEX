@@ -26,6 +26,8 @@ type Props = {
   estadoRespuesta?: string | null;
   // Si se indica, la ventana muestra el botón para evaluar la respuesta desde aquí.
   onEvaluar?: () => void;
+  // Permite editar, reemplazar o eliminar archivos sin poder escribir nuevas respuestas (p. ej. al evaluar).
+  corregirArchivos?: boolean;
 };
 
 type Archivo = { id: number; descripcion: string; nombre_original: string; mimetype?: string; fecha_subida: string };
@@ -42,6 +44,7 @@ export default function RespuestasAsignacionModal({
   ultimaEvaluacion = null,
   estadoRespuesta = null,
   onEvaluar,
+  corregirArchivos = false,
 }: Props) {
   const gestiona = puedeGestionarAsignaciones();
   const usuarioId = usuarioActualId();
@@ -64,7 +67,9 @@ export default function RespuestasAsignacionModal({
   const [guardandoEdicion, setGuardandoEdicion] = useState(false);
   const [reemplazando, setReemplazando] = useState<number | null>(null);
 
-  const observacionPendiente = ultimaEvaluacion?.resultado === "OBSERVADA" && estado === "OBSERVADA";
+  const observacionPendiente =
+    (ultimaEvaluacion?.resultado === "OBSERVADA" || ultimaEvaluacion?.resultado === "PROYECTADA") && estado === "OBSERVADA";
+  const esProyectada = ultimaEvaluacion?.resultado === "PROYECTADA";
 
   const enviarRevision = async () => {
     setEnviandoRevision(true);
@@ -255,13 +260,15 @@ export default function RespuestasAsignacionModal({
             {observacionPendiente && ultimaEvaluacion && (
               <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 dark:border-amber-700 dark:bg-amber-900/30">
                 <div className="text-xs font-semibold uppercase text-amber-800 dark:text-amber-200">
-                  Observada por {nombre(ultimaEvaluacion.evaluador)} · {formatFechaHora(ultimaEvaluacion.fecha_evaluacion)}
+                  {esProyectada ? "Reasignada para proyectar" : "Observada"} por {nombre(ultimaEvaluacion.evaluador)} · {formatFechaHora(ultimaEvaluacion.fecha_evaluacion)}
                 </div>
                 <div className="mt-1 whitespace-pre-wrap break-words text-sm text-amber-900 dark:text-amber-100">
                   {ultimaEvaluacion.observacion || "Sin detalle"}
                 </div>
                 <div className="mt-2 text-xs text-amber-800 dark:text-amber-200">
-                  Responda abajo y suba los archivos que falten. Cuando termine, pulse el botón para enviarla a evaluación.
+                  {esProyectada
+                    ? "Revise los cambios que hizo el evaluador, cargue su documento en SISGED y deje aquí la respuesta. Luego pulse el botón para enviarla a evaluación."
+                    : "Responda abajo y suba los archivos que falten. Cuando termine, pulse el botón para enviarla a evaluación."}
                 </div>
                 {puedeEscribir && (
                   <div className="mt-3 flex justify-end">
@@ -342,7 +349,7 @@ export default function RespuestasAsignacionModal({
                   ) : (
                     <>
                       <div className="whitespace-pre-wrap break-words text-sm text-gray-900 dark:text-white">{r.texto}</div>
-                      {puedeEscribir && (
+                      {puedeEscribir && r.id_asignacion === asignacion.id && (
                         <button
                           onClick={() => setEditandoRespuesta({ id: r.id, texto: r.texto })}
                           className="rounded border border-gray-300 px-2 py-0.5 text-xs text-gray-600 hover:bg-gray-50 dark:border-gray-600 dark:text-gray-300"
@@ -393,7 +400,7 @@ export default function RespuestasAsignacionModal({
                           >
                             {esPdf(a) ? "Ver" : "Descargar"}
                           </button>
-                          {puedeEscribir && (
+                          {r.id_asignacion === asignacion.id && (puedeEscribir || corregirArchivos) && (
                             <>
                               <button
                                 onClick={() => setEditando({ id: a.id, descripcion: a.descripcion })}
@@ -418,12 +425,14 @@ export default function RespuestasAsignacionModal({
                                   }}
                                 />
                               </label>
+                              {puedeEscribir && (
                               <button
                                 onClick={() => setEliminando(a)}
                                 className="rounded border border-red-300 px-2 py-0.5 text-xs text-red-600 hover:bg-red-50 dark:border-red-700 dark:text-red-400"
                               >
                                 Eliminar
                               </button>
+                              )}
                             </>
                           )}
                         </div>
@@ -431,7 +440,7 @@ export default function RespuestasAsignacionModal({
                     </div>
                   )}
 
-                  {puedeEscribir && (
+                  {puedeEscribir && r.id_asignacion === asignacion.id && (
                     <div className="flex flex-wrap items-end gap-3 border-t pt-3 dark:border-gray-700">
                       <div className="min-w-[14rem] flex-1">
                         <Input

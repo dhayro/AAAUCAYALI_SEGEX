@@ -21,19 +21,6 @@ const formatDateForInput = (date: string | undefined): string => {
   }
 };
 
-const formatDateForDisplay = (date: string | undefined): string => {
-  if (!date) return "";
-  try {
-    // Parse YYYY-MM-DD format directly to avoid timezone issues
-    const parts = date.split("T")[0].split("-");
-    if (parts.length !== 3) return "";
-    const [year, month, day] = parts;
-    return `${day}/${month}/${year}`;
-  } catch {
-    return "";
-  }
-};
-
 const formatAreaForDisplay = (area: any): string => {
   if (!area) return "—";
   const nombreArea = area.nombre || '';
@@ -288,8 +275,8 @@ export default function Usuarios() {
 
       if (editingId) {
         // No enviar password ni estado al actualizar (se manejan por rutas separadas)
-        delete dataToSend.password;
-        delete dataToSend.estado;
+        delete (dataToSend as any).password;
+        delete (dataToSend as any).estado;
         await api.put(`/usuarios/${editingId}`, dataToSend);
         toast.success("✅ Usuario actualizado correctamente");
       } else {
@@ -567,7 +554,7 @@ export default function Usuarios() {
                     label="Cargo"
                     value={formData.id_cargo}
                     onChange={(value) =>
-                      setFormData({ ...formData, id_cargo: value })
+                      setFormData({ ...formData, id_cargo: String(value) })
                     }
                     options={cargos}
                     onSearch={searchCargos}
@@ -579,7 +566,7 @@ export default function Usuarios() {
                     label="Área"
                     value={formData.id_area}
                     onChange={(value) =>
-                      setFormData({ ...formData, id_area: value })
+                      setFormData({ ...formData, id_area: String(value) })
                     }
                     options={areas}
                     onSearch={searchAreas}
@@ -825,7 +812,7 @@ export default function Usuarios() {
                       </td>
                       <td className="px-6 py-4 text-center">
                         <button
-                          onClick={() => handleToggleEstado(user.id, user.estado)}
+                          onClick={() => handleToggleEstado(user.id, Boolean(user.estado))}
                           className={`inline-flex rounded-full px-4 py-1.5 text-xs font-bold transition-colors ${
                             user.estado
                               ? "bg-green-100 text-green-800 hover:bg-green-200 dark:bg-green-900 dark:text-green-100"

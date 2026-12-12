@@ -8,12 +8,13 @@ import SearchableSelect from "@/components/form/SearchableSelect";
 import ExpedienteDetalleModal from "@/components/expedientes/ExpedienteDetalleModal";
 import HistorialAsignacionModal from "@/components/asignaciones/HistorialAsignacionModal";
 import ProrrogaMasivaModal from "@/components/asignaciones/ProrrogaMasivaModal";
+import ReasignarAsignacionModal from "@/components/asignaciones/ReasignarAsignacionModal";
 import RespuestasAsignacionModal from "@/components/asignaciones/RespuestasAsignacionModal";
 import { formatFecha, formatFechaHora } from "@/components/expedientes/format";
 import api from "@/utils/api";
 import * as XLSX from "xlsx";
 import { puedeGestionarAsignaciones, usuarioActualId } from "@/utils/sesion";
-import { PencilIcon, TrashBinIcon, PlusIcon, CloseIcon, CalendarPlusIcon, ChatBubbleIcon, HistoryIcon, ChevronLeftIcon } from "@/icons";
+import { PencilIcon, TrashBinIcon, PlusIcon, CloseIcon, CalendarPlusIcon, ChatBubbleIcon, HistoryIcon, ChevronLeftIcon, MultiUserIcon } from "@/icons";
 import BotonAccion from "@/components/common/BotonAccion";
 
 interface UsuarioResumen {
@@ -49,6 +50,7 @@ interface Asignacion {
     total: number;
     ultima_respuesta: string | null;
     estado: string;
+    reasignada?: boolean;
     evaluacion?: {
       resultado: string;
       observacion?: string | null;
@@ -87,10 +89,13 @@ const diasEntre = (fecha: string, hoy: string) =>
 
 const vencimientoVigente = (a: Asignacion) => a.fecha_vencimiento_prorroga || a.fecha_vencimiento;
 
+// Reasignar: el dueño puede pasarla a otro usuario mientras no esté cerrada ni ya reasignada.
+const puedeReasignar = (a: Asignacion) => a.respuesta?.estado !== "CERRADA" && !a.respuesta?.reasignada;
+
 const puedeProrrogar = (a: Asignacion) => {
   // Se puede pedir otra prórroga después de una aceptada; la ventana se cuenta desde el vencimiento vigente.
   if (a.estado_prorroga === "PENDIENTE") return false;
-  if (a.respuesta?.estado === "CERRADA" || a.respuesta?.estado === "REASIGNADA") return false;
+  if (a.respuesta?.estado === "CERRADA") return false;
   // Ventana: desde 5 días antes del vencimiento, y solo mientras el plazo no haya vencido.
   const dias = diasEntre(vencimientoVigente(a), hoyLima());
   return dias >= 0 && dias <= DIAS_PARA_PRORROGA;
@@ -179,6 +184,7 @@ export default function AsignacionExpediente() {
   const [respuestasTarget, setRespuestasTarget] = useState<Asignacion | null>(null);
   const [seleccion, setSeleccion] = useState<number[]>([]);
   const [prorrogaMasiva, setProrrogaMasiva] = useState(false);
+  const [reasignando, setReasignando] = useState<{ id: number; cut: string } | null>(null);
   const [erroresCarga, setErroresCarga] = useState<{ fila: number; mensaje: string }[]>([]);
   const [cargandoExcel, setCargandoExcel] = useState(false);
   const [vistaPrevia, setVistaPrevia] = useState<{
@@ -832,6 +838,16 @@ export default function AsignacionExpediente() {
           </div>
         )}
 
+        {reasignando && (
+          <ReasignarAsignacionModal
+            asignacion={reasignando}
+            onClose={() => setReasignando(null)}
+            onDone={() => {
+              setReasignando(null);
+              fetchAsignaciones();
+            }}
+          />
+        )}
         {prorrogaMasiva && (
           <ProrrogaMasivaModal
             modo="solicitar"
@@ -858,7 +874,7 @@ export default function AsignacionExpediente() {
             asignacion={respuestasTarget}
             ultimaEvaluacion={respuestasTarget.respuesta?.evaluacion ?? null}
             estadoRespuesta={respuestasTarget.respuesta?.estado ?? null}
-            soloLectura={["CERRADA", "REASIGNADA"].includes(respuestasTarget.respuesta?.estado ?? "")}
+            soloLectura={respuestasTarget.respuesta?.estado === "CERRADA"}
             onCambio={fetchAsignaciones}
             onClose={() => setRespuestasTarget(null)}
           />
@@ -1120,20 +1136,21 @@ export default function AsignacionExpediente() {
                       </td>
                       <td className="max-w-xs px-6 py-4 text-sm">{a.observacion || "—"}</td>
                       <td className="px-6 py-4 text-center text-sm">
-                        {a.respuesta && a.respuesta.total > 0 ? (
-                          <>
-                            <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${ESTADO_RESPUESTA[a.respuesta.estado].clases}`}>
-                              {ESTADO_RESPUESTA[a.respuesta.estado].texto}
+                        <div className="flex flex-col items-center gap-1">
+                          <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${ESTADO_RESPUESTA[a.respuesta?.estado ?? "SIN_RESPUESTA"].clases}`}>
+                            {ESTADO_RESPUESTA[a.respuesta?.estado ?? "SIN_RESPUESTA"].texto}
+                          </span>
+                          {a.respuesta?.reasignada && (
+                            <span className="rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-bold text-red-800 dark:bg-red-900 dark:text-red-100">
+                              Reasignada
                             </span>
-                            <div className="mt-1 text-xs text-gray-500">
+                          )}
+                          {a.respuesta && a.respuesta.total > 0 && (
+                            <div className="text-xs text-gray-500">
                               {a.respuesta.total} · última {formatFechaHora(a.respuesta.ultima_respuesta)}
                             </div>
-                          </>
-                        ) : (
-                          <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${ESTADO_RESPUESTA.SIN_RESPUESTA.clases}`}>
-                            Sin respuesta
-                          </span>
-                        )}
+                          )}
+                        </div>
                       </td>
                       <td className="px-6 py-4">
                         <div className="flex items-center justify-center gap-3">
@@ -1151,6 +1168,14 @@ export default function AsignacionExpediente() {
                             tono="primario"
                             onClick={() => setRespuestasTarget(a)}
                           />
+                          {(gestiona || a.id_usuario === usuarioActualId()) && puedeReasignar(a) && (
+                            <BotonAccion
+                              etiqueta="Reasignar"
+                              icono={<MultiUserIcon />}
+                              tono="alerta"
+                              onClick={() => setReasignando({ id: a.id, cut: a.cut })}
+                            />
+                          )}
                           <BotonAccion
                             etiqueta="Historial"
                             icono={<HistoryIcon />}

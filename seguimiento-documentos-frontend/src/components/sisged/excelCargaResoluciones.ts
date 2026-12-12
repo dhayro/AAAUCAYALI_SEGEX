@@ -1,6 +1,6 @@
 // Excel de carga a partir del Reporte_actualizado_final (reglas 1 a 9).
-// Hoja2 (entrada), columnas por letra: A CUT, B N° Documento, C Asunto, I ALA, J Administrado,
-// K Contenido, L Procedimiento, M Fecha de la resolución.
+// Reporte_actualizado_final (entrada), columnas por letra: A CUT, B N° Documento, C Asunto, J ALA,
+// K Administrado, L Contenido, M Procedimiento, N Fecha de la resolución.
 
 // Catálogo A (Procedimiento -> código).
 const CATALOGO_PROCEDIMIENTOS: [string, number][] = [
@@ -79,15 +79,15 @@ export function generarFilasCarga(hoja2: unknown[][]): unknown[][] {
     const prefijo = guion >= 0 ? cut.slice(0, guion) : "";
     const sufijo = guion >= 0 ? cut.slice(guion + 1) : "";
 
-    // Reglas 4 y 5: fecha de la resolución (columna M).
-    const fecha = convertirFecha(celda("M"));
+    // Reglas 4 y 5: fecha de la resolución (columna N).
+    const fecha = convertirFecha(celda("N"));
 
     // Año de la resolución: el número de cuatro cifras de "0857-2026-ANA-AAA.U".
     const anio = numero.match(/-(\d{4})-/)?.[1] ?? "";
 
-    // Reglas 6 a 9 (la regla 9 une el asunto, columna C, y el administrado, columna J, del reporte).
-    const procedimiento = celda("L");
-    const ala = celda("I");
+    // Reglas 6 a 9 (la regla 9 une el asunto, columna C, y el administrado, columna K, del reporte).
+    const procedimiento = celda("M");
+    const ala = celda("J");
     return [
       numero,
       prefijo,
@@ -98,10 +98,10 @@ export function generarFilasCarga(hoja2: unknown[][]): unknown[][] {
       procedimiento,
       buscarCodigo(CATALOGO_PROCEDIMIENTOS, procedimiento),
       // Se quita el ".-" o ".–" que abre el artículo, por si el análisis es anterior a ese cambio.
-      celda("K").replace(/^\s*\.\s*[-–—]\s*/, ""),
+      celda("L").replace(/^\s*\.\s*[-–—]\s*/, ""),
       ala,
       buscarCodigo(CATALOGO_ALA, ala),
-      `${celda("C")}<br>${celda("J")}`,
+      `${celda("C")}<br>${celda("K")}`,
     ];
   });
 

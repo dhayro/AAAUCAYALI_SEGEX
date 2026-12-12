@@ -60,7 +60,10 @@ const esDocumentoPrincipal = (archivo: string, tipo: string) => normalizarNombre
 const selectClass ="w-full rounded border border-gray-300 bg-white px-3 py-2 text-sm dark:border-gray-600 dark:bg-gray-700";
 
 // Reporte "Documentos creados" de SISGED: se trae página por página, con las filas elegidas.
-export default function DocumentosCreadosSisged() {
+// Modo fijo (p. ej. resoluciones y actas): sin filtros de oficina, tipo ni herramientas de archivos.
+export type ConfigFija = { titulo: string; descripcion: string; tipos: string[] };
+
+export default function DocumentosCreadosSisged({ fijo }: { fijo?: ConfigFija } = {}) {
   const hoy = hoyYMD();
   const [filtros, setFiltros] = useState<Filtros>({
     desde: `${hoy.slice(0, 8)}01`,
@@ -80,6 +83,7 @@ export default function DocumentosCreadosSisged() {
   const [descargando, setDescargando] = useState(false);
   const [archivoZip, setArchivoZip] = useState<File | null>(null);
   const [analizando, setAnalizando] = useState(false);
+  const [progresoAnalisis, setProgresoAnalisis] = useState<{ estado: string; procesados: number; total: number; segundos: number; parte: number; partes: number } | null>(null);
   const [archivoReporte, setArchivoReporte] = useState<File | null>(null);
   const [archivoResultados, setArchivoResultados] = useState<File | null>(null);
   const [combinando, setCombinando] = useState(false);
@@ -93,7 +97,10 @@ export default function DocumentosCreadosSisged() {
   const traerPagina = async (base: Filtros, numero: number) => {
     setCargando(true);
     try {
-      const res = await api.post("/sisged/documentos-creados", { ...base, pagina: numero });
+      const res = await api.post(
+        fijo ? "/sisged/documentos-resoluciones" : "/sisged/documentos-creados",
+        fijo ? { desde: base.desde, hasta: base.hasta, tipo: base.tipo, filas: base.filas, pagina: numero } : { ...base, pagina: numero }
+      );
       setFilas(res.data.filas || []);
       setTotal(res.data.total || 0);
       setPaginas(res.data.paginas || 1);
@@ -136,26 +143,75 @@ export default function DocumentosCreadosSisged() {
     });
   };
 
-  // Sube el ZIP descargado, analiza cada PDF en el servidor y baja el Excel con los datos de cada resolución.
+  // El servidor de Cloudflare acepta hasta 100 MB por subida: el ZIP se divide en partes de menos de 80 MB,
+  // cada parte se sube y analiza por separado, y al final se genera un solo Excel con todas las filas.
+  const LIMITE_PARTE_BYTES = 80 * 1024 * 1024;
+
   const analizarZip = async () => {
     if (!archivoZip) return;
     setAnalizando(true);
+    const inicio = Date.now();
+    const segundos = () => Math.round((Date.now() - inicio) / 1000);
+    setProgresoAnalisis({ estado: "CONTANDO", procesados: 0, total: 0, segundos: 0, parte: 0, partes: 0 });
     try {
-      const formulario = new FormData();
-      formulario.append("archivo", archivoZip);
-      const res = await api.post("/sisged/analizar-zip", formulario);
-      const filasPdf: AnalisisPdf[] = res.data.filas || [];
+      const zipOrigen = await JSZip.loadAsync(archivoZip);
+      const pdfs = Object.keys(zipOrigen.files).filter((n) => !zipOrigen.files[n].dir && n.toLowerCase().endsWith(".pdf"));
+      if (pdfs.length === 0) throw new Error("El ZIP no tiene archivos PDF");
+      const contenidos: Record<string, Uint8Array> = {};
+      for (const n of pdfs) contenidos[n] = await zipOrigen.files[n].async("uint8array");
+
+      // Agrupa los PDF en partes que no pasen el límite.
+      const partes: string[][] = [];
+      let actual: string[] = [];
+      let bytesActual = 0;
+      for (const n of pdfs) {
+        if (actual.length > 0 && bytesActual + contenidos[n].length > LIMITE_PARTE_BYTES) {
+          partes.push(actual);
+          actual = [];
+          bytesActual = 0;
+        }
+        actual.push(n);
+        bytesActual += contenidos[n].length;
+      }
+      if (actual.length) partes.push(actual);
+
+      const filas: AnalisisPdf[] = [];
+      for (let i = 0; i < partes.length; i++) {
+        const etapa = { parte: i + 1, partes: partes.length };
+        const lote = new JSZip();
+        for (const n of partes[i]) lote.file(n, contenidos[n]);
+        const blob = await lote.generateAsync({ type: "blob", compression: "STORE" });
+
+        const formulario = new FormData();
+        formulario.append("archivo", blob, `parte-${i + 1}.zip`);
+        const { data: trabajo } = await api.post("/sisged/analizar-zip", formulario, {
+          onUploadProgress: (evento) =>
+            setProgresoAnalisis({ estado: "SUBIENDO", procesados: evento.loaded, total: evento.total ?? blob.size, segundos: segundos(), ...etapa }),
+        });
+
+        let resultado: any = null;
+        while (!resultado) {
+          await new Promise((resolver) => setTimeout(resolver, 1000));
+          const { data } = await api.get(`/sisged/analizar-zip/${trabajo.job_id}`);
+          setProgresoAnalisis({ estado: data.estado, procesados: data.procesados, total: data.total, segundos: segundos(), ...etapa });
+          if (data.estado === "ERROR") throw new Error(data.mensaje || "No se pudo analizar el ZIP");
+          if (data.estado === "LISTO") resultado = data;
+        }
+        filas.push(...((resultado.filas || []) as AnalisisPdf[]));
+      }
+
       const encabezado = ["Archivo", "Número de Resolución", "Fecha de Resolución", "CUT", "ALA", "Administrado", "Contenido del artículo primero", "Patrón utilizado"];
-      const datos = filasPdf.map((f) => [f.archivo, f.numero_resolucion, f.fecha, f.cut, f.ala, f.administrado, f.contenido, f.patron]);
+      const datos = filas.map((f) => [f.archivo, f.numero_resolucion, f.fecha, f.cut, f.ala, f.administrado, f.contenido, f.patron]);
       const hoja = XLSX.utils.aoa_to_sheet([encabezado, ...datos]);
       const libro = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(libro, hoja, "Resultados");
       XLSX.writeFile(libro, `Analisis-resoluciones-${hoyYMD()}.xlsx`);
-      toast.success(`${filasPdf.length} PDF analizados`);
+      toast.success(`${filas.length} PDF analizados`);
     } catch (error: any) {
-      toast.error(error.response?.data?.mensaje || "No se pudo analizar el ZIP");
+      toast.error(error.response?.data?.mensaje || error.message || "No se pudo analizar el ZIP");
     } finally {
       setAnalizando(false);
+      setProgresoAnalisis(null);
     }
   };
 
@@ -206,21 +262,32 @@ export default function DocumentosCreadosSisged() {
     if (!consulta || seleccionados.size === 0) return;
     const ids = [...seleccionados];
     const tandas = Math.ceil(ids.length / TAMANO_TANDA);
-    const tipoNombre = TIPOS_DOCUMENTO_SISGED.find(([id]) => id === consulta.tipo)?.[1] ?? "TODOS LOS TIPOS";
+    const nombreTipoElegido = TIPOS_DOCUMENTO_SISGED.find(([id]) => id === consulta.tipo)?.[1];
+    const tipoNombre = fijo ? nombreTipoElegido ?? fijo.titulo : nombreTipoElegido ?? "TODOS LOS TIPOS";
     // Con un tipo elegido solo se baja el documento principal, sin los anexos.
-    const tipoFiltro = consulta.tipo ? normalizarNombre(tipoNombre) : "";
+    const tiposFiltro = fijo
+      ? nombreTipoElegido
+        ? [normalizarNombre(nombreTipoElegido)]
+        : fijo.tipos.map(normalizarNombre)
+      : consulta.tipo
+        ? [normalizarNombre(tipoNombre)]
+        : [];
     setDescargando(true);
     try {
       const unido = new JSZip();
       for (let t = 0; t < tandas; t++) {
         setProgreso(`Descargando ${t + 1} de ${tandas}...`);
         const grupo = ids.slice(t * TAMANO_TANDA, (t + 1) * TAMANO_TANDA);
-        const res = await api.post("/sisged/documentos-creados/descargar", { ids: grupo }, { responseType: "arraybuffer" });
+        const res = await api.post(
+          fijo ? "/sisged/documentos-resoluciones/descargar" : "/sisged/documentos-creados/descargar",
+          { ids: grupo },
+          { responseType: "arraybuffer" }
+        );
         const zipTanda = await JSZip.loadAsync(res.data);
         for (const nombreArchivo of Object.keys(zipTanda.files)) {
           const entrada = zipTanda.files[nombreArchivo];
           if (entrada.dir) continue;
-          if (tipoFiltro && !esDocumentoPrincipal(nombreArchivo, tipoFiltro)) continue;
+          if (tiposFiltro.length > 0 && !tiposFiltro.some((t) => esDocumentoPrincipal(nombreArchivo, t))) continue;
           // Se quita el número de orden de SISGED ("2_RESOLUCION DIRECTORAL N° ..." -> "RESOLUCION DIRECTORAL N° ...").
           const nombreLimpio = nombreArchivo.replace(/^\d+_/, "");
           // Si dos archivos quedan con el mismo nombre, se guarda con el número de tanda delante.
@@ -269,7 +336,10 @@ export default function DocumentosCreadosSisged() {
     if (!consulta) return;
     setExportando(true);
     try {
-      const res = await api.post("/sisged/documentos-creados", { ...consulta, todas: true });
+      const res = await api.post(
+        fijo ? "/sisged/documentos-resoluciones" : "/sisged/documentos-creados",
+        fijo ? { desde: consulta.desde, hasta: consulta.hasta, tipo: consulta.tipo, todas: true } : { ...consulta, todas: true }
+      );
       const todas: DocumentoCreado[] = res.data.filas || [];
       const encabezado = ["Nro CUT", "N° Documento", "Asunto", "Referencia", "Destinos", "Destino (código)", "Fecha Creación", "Tipo", "Estado"];
       const datos = todas.map((f) => [f.cut, f.documento, f.asunto, f.referencia, f.destinos, (f.destino_codigos || []).join(", "), f.fecha_creacion, f.tipo, f.estado]);
@@ -289,7 +359,7 @@ export default function DocumentosCreadosSisged() {
       <PageMeta title="Documentos creados en SISGED | Sistema de Seguimiento" description="Documentos creados en SISGED por rango de fechas" />
       <div className="space-y-6">
         <div>
-          <h1 className="text-3xl font-bold text-gray-900 dark:text-white">Documentos creados en SISGED</h1>
+          <h1 className="text-3xl font-bold text-gray-900 dark:text-white">{fijo ? fijo.titulo : "Documentos creados en SISGED"}</h1>
           <p className="mt-2 text-gray-600 dark:text-gray-400">
             Documentos creados en SISGED por rango de fechas, oficina y tipo. Ordenados por correlativo, del más reciente al más antiguo.
           </p>
@@ -298,6 +368,16 @@ export default function DocumentosCreadosSisged() {
         <div className="grid grid-cols-1 gap-4 rounded-lg bg-gray-50 p-4 dark:bg-gray-800 md:grid-cols-6">
           <DatePickerLima label="Desde" value={filtros.desde} onChange={(d) => setFiltros({ ...filtros, desde: d })} placeholder="DD/MM/YYYY" />
           <DatePickerLima label="Hasta" value={filtros.hasta} onChange={(d) => setFiltros({ ...filtros, hasta: d })} placeholder="DD/MM/YYYY" />
+          {fijo && (
+            <div className="md:col-span-2">
+              <Label>Tipo de documento</Label>
+              <select value={filtros.tipo} onChange={(e) => setFiltros({ ...filtros, tipo: e.target.value })} className={selectClass}>
+                <option value="129">Resolución directoral</option>
+                <option value="173">Acta de notificación</option>
+              </select>
+            </div>
+          )}
+          {!fijo && (
           <div className="md:col-span-2">
             <Label>Oficina</Label>
             <select value={filtros.oficina} onChange={(e) => setFiltros({ ...filtros, oficina: e.target.value })} className={selectClass}>
@@ -308,6 +388,8 @@ export default function DocumentosCreadosSisged() {
               ))}
             </select>
           </div>
+          )}
+          {!fijo && (
           <div className="md:col-span-2">
             <Label>Tipo de documento</Label>
             <select value={filtros.tipo} onChange={(e) => setFiltros({ ...filtros, tipo: e.target.value })} className={selectClass}>
@@ -319,6 +401,7 @@ export default function DocumentosCreadosSisged() {
               ))}
             </select>
           </div>
+          )}
           <div>
             <Label>Filas</Label>
             <select value={filtros.filas} onChange={(e) => setFiltros({ ...filtros, filas: Number(e.target.value) })} className={selectClass}>
@@ -365,6 +448,8 @@ export default function DocumentosCreadosSisged() {
           )}
         </div>
 
+        {!fijo && (
+          <>
         <div className="flex flex-wrap items-center gap-3 rounded-lg border border-dashed border-gray-300 p-3 dark:border-gray-600">
           <input
             type="file"
@@ -377,9 +462,30 @@ export default function DocumentosCreadosSisged() {
             disabled={!archivoZip || analizando}
             className="rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200"
           >
-            {analizando ? "Analizando PDF..." : "Analizar ZIP y descargar Excel"}
+            {analizando ? "Analizando..." : "Analizar ZIP y descargar Excel"}
           </button>
         </div>
+        {analizando && progresoAnalisis && (
+          <div className="w-full space-y-1 text-sm text-gray-700 dark:text-gray-300">
+            <div>
+              {progresoAnalisis.estado === "CONTANDO"
+                ? "Leyendo ZIP..."
+                : `${progresoAnalisis.partes > 1 ? `Parte ${progresoAnalisis.parte} de ${progresoAnalisis.partes} · ` : ""}${
+                    progresoAnalisis.estado === "SUBIENDO"
+                      ? `Subiendo ZIP${progresoAnalisis.total > 0 ? ` ${Math.round((progresoAnalisis.procesados / progresoAnalisis.total) * 100)}%` : ""}...`
+                      : `Analizando PDF ${progresoAnalisis.procesados} de ${progresoAnalisis.total} · ${progresoAnalisis.segundos} s`
+                  }`}
+            </div>
+            {progresoAnalisis.total > 0 && (
+              <div className="h-2 w-full overflow-hidden rounded bg-gray-200 dark:bg-gray-700">
+                <div
+                  className="h-2 rounded bg-brand-500 transition-all"
+                  style={{ width: `${(progresoAnalisis.procesados / progresoAnalisis.total) * 100}%` }}
+                />
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-3 rounded-lg border border-dashed border-gray-300 p-3 dark:border-gray-600">
           <div className="flex flex-col text-sm text-gray-700 dark:text-gray-300">
@@ -413,6 +519,8 @@ export default function DocumentosCreadosSisged() {
           </button>
         </div>
 
+          </>
+        )}
         <div className="overflow-hidden rounded-lg bg-white shadow dark:bg-gray-800">
           <div className="overflow-x-auto">
             {!consulta ? (

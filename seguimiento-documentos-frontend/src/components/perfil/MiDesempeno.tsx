@@ -28,6 +28,7 @@ interface Asignacion {
   tiempo_respuesta_horas: number | null;
   dias_restantes: number | null;
   cerrada: boolean;
+  reasignada?: boolean;
 }
 
 interface Llamada {
@@ -196,7 +197,7 @@ export default function MiDesempeno() {
           a.cut,
           formatFecha(a.fecha_asignacion),
           formatFecha(a.vence),
-          ESTADO_ASIG[a.estado]?.texto ?? a.estado,
+          `${ESTADO_ASIG[a.estado]?.texto ?? a.estado}${a.reasignada ? " (reasignada)" : ""}`,
           a.total_respuestas,
           a.total_respuestas > 0 && a.tiempo_respuesta_horas !== null ? `Respondiste en ${formatoHoras(a.tiempo_respuesta_horas)}` : a.cerrada ? "Cerrada" : textoFaltante(a.dias_restantes),
           a.dias_restantes ?? "",
@@ -317,6 +318,9 @@ export default function MiDesempeno() {
                       <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${ESTADO_ASIG[a.estado]?.clases ?? ""}`}>
                         {ESTADO_ASIG[a.estado]?.texto ?? a.estado}
                       </span>
+                      {a.reasignada && (
+                        <span className="ml-1 rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-bold text-red-800 dark:bg-red-900 dark:text-red-100">Reasignada</span>
+                      )}
                     </td>
                     <td className="px-3 py-2 font-semibold">
                       {a.total_respuestas > 0 && a.tiempo_respuesta_horas !== null

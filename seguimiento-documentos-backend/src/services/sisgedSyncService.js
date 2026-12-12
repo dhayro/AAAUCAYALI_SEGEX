@@ -471,7 +471,23 @@ async function descargarTandaZip(ids, usuarioSisged) {
 }
 
 
+// Resoluciones directoriales (129) y actas de notificación (173) de la AAA Ucayali (oficina 92).
+const TIPOS_RESOLUCIONES_SISGED = ['129', '173'];
+const OFICINA_RESOLUCIONES_SISGED = '92';
+
+async function obtenerDocumentosResoluciones({ desde, hasta, tipo = '' }) {
+  const vistos = new Map();
+  const tipos = tipo ? [tipo] : TIPOS_RESOLUCIONES_SISGED;
+  for (const tipo of tipos) {
+    const r = await obtenerDocumentosCreados({ desde, hasta, tipo, oficina: OFICINA_RESOLUCIONES_SISGED, filas: 300, todas: true });
+    for (const f of r.filas) if (!vistos.has(f.id)) vistos.set(f.id, f);
+  }
+  return [...vistos.values()];
+}
+
 module.exports = {
+  obtenerDocumentosResoluciones,
+  TIPOS_RESOLUCIONES_SISGED,
   obtenerDatosDeSISGED,
   obtenerDocumentosCreados,
   descargarTandaZip,

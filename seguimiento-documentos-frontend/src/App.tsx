@@ -45,6 +45,8 @@ import ReporteAcciones from "./pages/ReporteAcciones";
 import ReporteHistorialCut from "./pages/ReporteHistorialCut";
 import ReporteResumen from "./pages/ReporteResumen";
 import DocumentosCreadosSisged from "./pages/DocumentosCreadosSisged";
+import DocumentosResolucionesSisged from "./pages/DocumentosResolucionesSisged";
+import ReporteUsuariosSisged from "./pages/ReporteUsuariosSisged";
 import MiDesempenoPagina from "./pages/MiDesempeno";
 import ConsultaPersona from "./pages/ConsultaPersona";
 import SISGED from "./pages/SISGED";
@@ -115,7 +117,12 @@ export default function App() {
             <Route path="/reporte-acciones" element={<ReporteAcciones />} />
             <Route path="/reporte-historial" element={<ReporteHistorialCut />} />
             <Route path="/reporte-resumen" element={<ReporteResumen />} />
+            <Route path="/reporte-usuarios-sisged" element={perfilActual() === "admin" ? <ReporteUsuariosSisged /> : <Navigate to="/" replace />} />
             <Route path="/reporte-documentos-sisged" element={perfilActual() === "admin" ? <DocumentosCreadosSisged /> : <Navigate to="/" replace />} />
+            <Route
+              path="/documentos-resoluciones-sisged"
+              element={["admin", "jefe", "secretaria"].includes(perfilActual() ?? "") ? <DocumentosResolucionesSisged /> : <Navigate to="/" replace />}
+            />
             <Route path="/mi-desempeno" element={<MiDesempenoPagina />} />
             <Route path="/consulta-persona" element={<ConsultaPersona />} />
             <Route path="/expedientes" element={<Expedientes />} />

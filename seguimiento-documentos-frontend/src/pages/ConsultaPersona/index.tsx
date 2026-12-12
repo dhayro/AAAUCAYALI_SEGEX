@@ -49,7 +49,18 @@ const COLUMNAS_ASIGNACIONES: Columna[] = [
   { titulo: "Asignación", align: "center", celda: (f) => formatFecha(f.fecha_asignacion), excel: (f) => formatFecha(f.fecha_asignacion) },
   { titulo: "Vence", align: "center", celda: (f) => formatFecha(f.vence), excel: (f) => formatFecha(f.vence) },
   { titulo: "Respuestas", align: "center", celda: (f) => f.total_respuestas, excel: (f) => f.total_respuestas },
-  { titulo: "Estado", celda: (f) => ESTADO_ASIG[f.estado_respuesta] ?? f.estado_respuesta, excel: (f) => ESTADO_ASIG[f.estado_respuesta] ?? f.estado_respuesta },
+  {
+    titulo: "Estado",
+    celda: (f) => (
+      <span className="inline-flex flex-wrap items-center gap-1">
+        {ESTADO_ASIG[f.estado_respuesta] ?? f.estado_respuesta}
+        {f.reasignada && (
+          <span className=" rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-bold text-red-800 dark:bg-red-900 dark:text-red-100">Reasignada</span>
+        )}
+      </span>
+    ),
+    excel: (f) => (ESTADO_ASIG[f.estado_respuesta] ?? f.estado_respuesta) + (f.reasignada ? " (reasignada)" : ""),
+  },
   {
     titulo: "Tiempo",
     celda: (f) =>

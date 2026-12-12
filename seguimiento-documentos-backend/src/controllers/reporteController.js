@@ -6,7 +6,7 @@ const HistorialLlamada = require('../models/HistorialLlamada');
 const Usuario = require('../models/Usuario');
 const Cargo = require('../models/Cargo');
 const { hoyLima, sumarDiasCalendario } = require('../utils/fechas');
-const { resumenPorAsignacion, tiempoRespuestaHoras, aLima, ESTADOS } = require('../services/estadoRespuestaService');
+const { resumenPorAsignacion, tiempoRespuestaHoras, aLima, ESTADOS, estadoOperativo, esReasignada } = require('../services/estadoRespuestaService');
 
 const diasEntre = (fecha, hoy) =>
   Math.round((Date.parse(`${String(fecha).slice(0, 10)}T00:00:00Z`) - Date.parse(`${hoy}T00:00:00Z`)) / 86400000);
@@ -59,8 +59,9 @@ exports.asignaciones = async (req, res) => {
       const r = resumen.get(a.id);
       const vence = a.fecha_vencimiento_prorroga || a.fecha_vencimiento;
       // Una asignación reasignada queda cerrada para su dueño anterior: su cumplimiento se mide hasta su última respuesta.
-      const reasignada = Boolean(a.motivo_cierre);
-      const cerrada = reasignada || r.estado === ESTADOS.CERRADA;
+      const reasignada = esReasignada(a);
+      const estado = estadoOperativo(a, r.estado);
+      const cerrada = estado === ESTADOS.CERRADA;
       return {
         cut: a.cut,
         asignado: plain.asignado ? `${plain.asignado.nombre} ${plain.asignado.apellido}` : '',
@@ -70,7 +71,8 @@ exports.asignaciones = async (req, res) => {
         vence,
         prorroga: a.estado_prorroga || '',
         dias_restantes: cerrada ? null : diasEntre(vence, hoy),
-        estado_respuesta: reasignada ? 'REASIGNADA' : r.estado,
+        estado_respuesta: estado,
+        reasignada,
         total_respuestas: r.total,
         ultima_respuesta: aLima(r.ultima_respuesta),
         tiempo_respuesta_horas: r.ultima_respuesta ? tiempoRespuestaHoras(a.fecha_asignacion, r.ultima_respuesta) : null,
@@ -80,7 +82,10 @@ exports.asignaciones = async (req, res) => {
       };
     });
 
-    if (normalizar(estado_respuesta)) filas = filas.filter((f) => f.estado_respuesta === estado_respuesta.toUpperCase());
+    if (normalizar(estado_respuesta)) {
+      const tipo = estado_respuesta.toUpperCase();
+      filas = filas.filter((f) => (tipo === 'REASIGNADA' ? f.reasignada : f.estado_respuesta === tipo));
+    }
 
     const contar = (estado) => filas.filter((f) => f.estado_respuesta === estado).length;
     res.json({
@@ -92,7 +97,7 @@ exports.asignaciones = async (req, res) => {
         respondidas: contar(ESTADOS.RESPONDIDA),
         observadas: contar(ESTADOS.OBSERVADA),
         cerradas: contar(ESTADOS.CERRADA),
-        reasignadas: contar('REASIGNADA'),
+        reasignadas: filas.filter((f) => f.reasignada).length,
         vencidas: filas.filter((f) => f.dias_restantes !== null && f.dias_restantes < 0).length,
       },
     });

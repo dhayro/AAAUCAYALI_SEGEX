@@ -20,6 +20,7 @@ interface Fila {
   prorroga: string;
   dias_restantes: number | null;
   estado_respuesta: string;
+  reasignada?: boolean;
   total_respuestas: number;
   ultima_respuesta: string | null;
   tiempo_respuesta_horas: number | null;
@@ -169,7 +170,7 @@ export default function ReporteAsignaciones() {
       f.plazo_atencion,
       formatFecha(f.vence),
       f.prorroga,
-      ESTADO[f.estado_respuesta]?.texto ?? f.estado_respuesta,
+      `${ESTADO[f.estado_respuesta]?.texto ?? f.estado_respuesta}${f.reasignada ? " (reasignada)" : ""}`,
       f.total_respuestas,
       f.ultima_respuesta ? formatFechaHora(f.ultima_respuesta) : "",
       textoTiempo(f),
@@ -336,6 +337,9 @@ export default function ReporteAsignaciones() {
                         <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${ESTADO[f.estado_respuesta]?.clases ?? ""}`}>
                           {ESTADO[f.estado_respuesta]?.texto ?? f.estado_respuesta}
                         </span>
+                        {f.reasignada && (
+                          <span className="ml-1 rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-bold text-red-800 dark:bg-red-900 dark:text-red-100">Reasignada</span>
+                        )}
                       </td>
                       <td className="px-3 py-2 font-semibold">{textoTiempo(f)}</td>
                       <td className="max-w-xs px-3 py-2">

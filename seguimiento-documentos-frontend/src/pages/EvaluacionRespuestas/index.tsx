@@ -10,7 +10,9 @@ import { ChevronLeftIcon, CloseIcon, ChatBubbleIcon } from "@/icons";
 import BotonAccion from "@/components/common/BotonAccion";
 import ExpedienteDetalleModal from "@/components/expedientes/ExpedienteDetalleModal";
 import SearchableSelect from "@/components/form/SearchableSelect";
+import DatePickerLima from "@/components/form/DatePickerLima";
 import api from "@/utils/api";
+import TrazabilidadModal from "@/components/expedientes/TrazabilidadModal";
 
 interface Evaluacion {
   resultado: "APROBADA" | "OBSERVADA";
@@ -76,12 +78,17 @@ export default function EvaluacionRespuestas() {
   const [filas, setFilas] = useState<FilaEvaluable[]>([]);
   const [loading, setLoading] = useState(true);
   const [filtroCut, setFiltroCut] = useState("");
+  const [filtroResponsable, setFiltroResponsable] = useState("");
+  const [terminoResponsable, setTerminoResponsable] = useState("");
+  const [filtroDesde, setFiltroDesde] = useState("");
+  const [filtroHasta, setFiltroHasta] = useState("");
   const [filtroEstado, setFiltroEstado] = useState("POR_EVALUAR");
   const [pagina, setPagina] = useState({ pageIndex: 0, pageSize: 10 });
   const [respuestasDe, setRespuestasDe] = useState<FilaEvaluable | null>(null);
   const [cutAbierto, setCutAbierto] = useState<string | null>(null);
   const [evaluando, setEvaluando] = useState<FilaEvaluable | null>(null);
-  const [formEvaluacion, setFormEvaluacion] = useState<{ resultado: "APROBADA" | "OBSERVADA" | "REASIGNADA"; observacion: string }>({
+  const [trazabilidadCut, setTrazabilidadCut] = useState<string | null>(null);
+  const [formEvaluacion, setFormEvaluacion] = useState<{ resultado: "APROBADA" | "OBSERVADA" | "PROYECTADA" | "REASIGNADA"; observacion: string }>({
     resultado: "APROBADA",
     observacion: "",
   });
@@ -112,8 +119,23 @@ export default function EvaluacionRespuestas() {
     return () => clearTimeout(espera);
   }, [fetchFilas]);
 
-  const totalPaginas = Math.max(1, Math.ceil(filas.length / pagina.pageSize));
-  const filasVisibles = filas.slice(pagina.pageIndex * pagina.pageSize, (pagina.pageIndex + 1) * pagina.pageSize);
+  // Personas que atienden en la lista, ordenadas por nombre.
+  const personas = [...new Map(filas.filter((f) => f.asignado).map((f) => [f.asignado!.id, f.asignado!])).values()].sort((a, b) =>
+    nombre(a).localeCompare(nombre(b), "es")
+  );
+  // Filtro por persona que atiende y por fecha de la última respuesta (rango opcional).
+  const filasFiltradas = filas.filter((f) => {
+    if (filtroResponsable && String(f.asignado?.id ?? "") !== filtroResponsable) return false;
+    if (filtroDesde || filtroHasta) {
+      const fecha = f.ultima_respuesta ? String(f.ultima_respuesta).slice(0, 10) : "";
+      if (!fecha) return false;
+      if (filtroDesde && fecha < filtroDesde) return false;
+      if (filtroHasta && fecha > filtroHasta) return false;
+    }
+    return true;
+  });
+  const totalPaginas = Math.max(1, Math.ceil(filasFiltradas.length / pagina.pageSize));
+  const filasVisibles = filasFiltradas.slice(pagina.pageIndex * pagina.pageSize, (pagina.pageIndex + 1) * pagina.pageSize);
 
   const buscarUsuariosReasig = useCallback(async (filtro = "") => {
     try {
@@ -134,7 +156,7 @@ export default function EvaluacionRespuestas() {
   const enviarEvaluacion = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!evaluando) return;
-    if (formEvaluacion.resultado === "OBSERVADA" && !formEvaluacion.observacion.trim()) {
+    if ((formEvaluacion.resultado === "OBSERVADA" || formEvaluacion.resultado === "PROYECTADA") && !formEvaluacion.observacion.trim()) {
       toast.error("Describa qué debe corregir o completar la respuesta");
       return;
     }
@@ -204,11 +226,44 @@ export default function EvaluacionRespuestas() {
           })}
         </div>
 
-        <div className="grid grid-cols-1 gap-4 rounded-lg bg-gray-50 p-4 dark:bg-gray-800 md:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 rounded-lg bg-gray-50 p-4 dark:bg-gray-800 md:grid-cols-5">
           <div>
             <Label>Buscar por CUT</Label>
             <Input value={filtroCut} onChange={(e) => setFiltroCut(e.target.value)} placeholder="Ej: 105162-2025" />
           </div>
+          <div>
+            <Label>Persona que atiende</Label>
+            <SearchableSelect
+              value={filtroResponsable}
+              onChange={(valor) => {
+                setFiltroResponsable(String(valor));
+                setTerminoResponsable("");
+                setPagina((p) => ({ ...p, pageIndex: 0 }));
+              }}
+              options={[{ id: "", nombre: "Todas" }, ...personas.filter((p) => nombre(p).toLowerCase().includes(terminoResponsable.toLowerCase())).map((p) => ({ id: String(p.id), nombre: nombre(p) }))]}
+              onSearch={async (termino) => setTerminoResponsable(termino)}
+              selectedLabel={personas.find((p) => String(p.id) === filtroResponsable) ? nombre(personas.find((p) => String(p.id) === filtroResponsable)) : undefined}
+              placeholder="Escriba un nombre para buscar"
+            />
+          </div>
+          <DatePickerLima
+            label="Desde (última respuesta)"
+            value={filtroDesde}
+            onChange={(d) => {
+              setFiltroDesde(d);
+              setPagina((p) => ({ ...p, pageIndex: 0 }));
+            }}
+            placeholder="DD/MM/YYYY"
+          />
+          <DatePickerLima
+            label="Hasta (última respuesta)"
+            value={filtroHasta}
+            onChange={(d) => {
+              setFiltroHasta(d);
+              setPagina((p) => ({ ...p, pageIndex: 0 }));
+            }}
+            placeholder="DD/MM/YYYY"
+          />
           <div>
             <Label>Estado</Label>
             <select value={filtroEstado} onChange={(e) => setFiltroEstado(e.target.value)} className={selectClass}>
@@ -293,10 +348,10 @@ export default function EvaluacionRespuestas() {
               <div className="p-12 text-center text-gray-500">No hay respuestas para evaluar con este filtro</div>
             )}
           </div>
-          {filas.length > 0 && (
+          {filasFiltradas.length > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3 text-sm dark:border-gray-700">
               <span className="text-gray-600 dark:text-gray-400">
-                Mostrando {pagina.pageIndex * pagina.pageSize + 1}-{Math.min((pagina.pageIndex + 1) * pagina.pageSize, filas.length)} de {filas.length}
+                Mostrando {pagina.pageIndex * pagina.pageSize + 1}-{Math.min((pagina.pageIndex + 1) * pagina.pageSize, filasFiltradas.length)} de {filasFiltradas.length}
               </span>
               <div className="flex flex-nowrap items-center gap-4">
                 <select
@@ -343,6 +398,7 @@ export default function EvaluacionRespuestas() {
         <RespuestasAsignacionModal
           asignacion={{ id: respuestasDe.id, cut: respuestasDe.cut, id_usuario: respuestasDe.asignado?.id ?? 0 }}
           soloLectura
+          corregirArchivos={respuestasDe.estado !== "CERRADA"}
           ultimaEvaluacion={respuestasDe.ultima_evaluacion}
           estadoRespuesta={respuestasDe.estado}
           onCambio={fetchFilas}
@@ -359,6 +415,8 @@ export default function EvaluacionRespuestas() {
         />
       )}
 
+      {trazabilidadCut &&
+        createPortal(<TrazabilidadModal cut={trazabilidadCut} onClose={() => setTrazabilidadCut(null)} />, document.body)}
       {evaluando && createPortal(
         <div className="fixed inset-0 z-[999999] flex items-center justify-center bg-black/50 p-4">
           <div className="flex max-h-[90vh] w-full max-w-lg flex-col rounded-lg bg-white shadow-2xl dark:bg-gray-800">
@@ -379,6 +437,13 @@ export default function EvaluacionRespuestas() {
                 className="rounded-lg border border-brand-600 px-3 py-1.5 text-sm font-semibold text-brand-600 hover:bg-brand-50 dark:border-brand-400 dark:text-brand-400"
               >
                 Ver respuestas y archivos
+              </button>
+              <button
+                type="button"
+                onClick={() => setTrazabilidadCut(evaluando.cut)}
+                className="rounded-lg border border-brand-600 px-3 py-1.5 text-sm font-semibold text-brand-600 hover:bg-brand-50 dark:border-brand-400 dark:text-brand-400"
+              >
+                Ver trazabilidad del expediente
               </button>
 
               <label className="flex cursor-pointer items-start gap-3 rounded-lg border p-3 dark:border-gray-600">
@@ -408,6 +473,21 @@ export default function EvaluacionRespuestas() {
                 <div>
                   <div className="font-semibold text-gray-900 dark:text-white">Observar y devolver</div>
                   <div className="text-xs text-gray-500">Falta algo o no es correcta. El usuario debe responder de nuevo.</div>
+                </div>
+              </label>
+
+              <label className="flex cursor-pointer items-start gap-3 rounded-lg border p-3 dark:border-gray-600">
+                <input
+                  type="radio"
+                  name="resultado"
+                  value="PROYECTADA"
+                  checked={formEvaluacion.resultado === "PROYECTADA"}
+                  onChange={() => setFormEvaluacion({ ...formEvaluacion, resultado: "PROYECTADA" })}
+                  className="mt-1"
+                />
+                <div>
+                  <div className="font-semibold text-gray-900 dark:text-white">Proyectar documento</div>
+                  <div className="text-xs text-gray-500">Vuelve al mismo usuario en pendiente para que vea los cambios y cargue su documento en SISGED.</div>
                 </div>
               </label>
 
@@ -455,7 +535,11 @@ export default function EvaluacionRespuestas() {
 
               <div>
                 <Label>
-                  {formEvaluacion.resultado === "OBSERVADA" ? "Qué debe corregir o completar *" : "Observación"}
+                  {formEvaluacion.resultado === "OBSERVADA"
+                    ? "Qué debe corregir o completar *"
+                    : formEvaluacion.resultado === "PROYECTADA"
+                      ? "Respuesta o pantallazo que confirma lo proyectado *"
+                      : "Observación"}
                 </Label>
                 <textarea
                   value={formEvaluacion.observacion}

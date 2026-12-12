@@ -298,7 +298,8 @@ export default function RegistrarLlamadaModal({ onClose, onRegistrada }: Props) 
           </div>
 
           <div>
-            <Label>Usuario que atiende</Label>
+            <Label>Responsable de la atención</Label>
+            <p className="mb-1 text-xs text-gray-500 dark:text-gray-400">Es quien debe atender este caso. No es quien registra la llamada.</p>
             <SearchableSelect
               value={form.id_responsable ? Number(form.id_responsable) : ""}
               onChange={(value) => setForm({ ...form, id_responsable: String(value) })}
@@ -306,7 +307,7 @@ export default function RegistrarLlamadaModal({ onClose, onRegistrada }: Props) 
               onSearch={(term) => buscarUsuarios(term)}
               isLoading={cargandoUsuarios}
               selectedLabel={Number(form.id_responsable) === usuarioActualId() ? nombreActual() : undefined}
-              placeholder="Buscar usuario..."
+              placeholder="Buscar responsable..."
             />
           </div>
 

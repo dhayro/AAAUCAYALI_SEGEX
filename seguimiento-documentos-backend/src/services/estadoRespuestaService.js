@@ -17,7 +17,7 @@ const PRIORIDAD_ESTADO = { POR_EVALUAR: 0, RESPONDIDA: 0, OBSERVADA: 1, SIN_RESP
 const estadoDe = (total, evaluacion, envio) => {
   if (evaluacion?.resultado === 'APROBADA') return ESTADOS.CERRADA;
   if (!total) return ESTADOS.SIN_RESPUESTA;
-  if (evaluacion?.resultado === 'OBSERVADA') {
+  if (evaluacion?.resultado === 'OBSERVADA' || evaluacion?.resultado === 'PROYECTADA') {
     // Observada hasta que el usuario pulsa "ya respondí" después de la observación.
     return envio && envio > new Date(evaluacion.fecha_evaluacion) ? ESTADOS.RESPONDIDA : ESTADOS.OBSERVADA;
   }
@@ -89,8 +89,15 @@ const compararFilas = (a, b) =>
   PRIORIDAD_ESTADO[a.estado] - PRIORIDAD_ESTADO[b.estado] ||
   new Date(b.ultima_respuesta) - new Date(a.ultima_respuesta);
 
+// Estado que se muestra: la fila cerrada por reasignación queda CERRADA; las demás usan el estado de sus respuestas.
+const estadoOperativo = (asignacion, estadoResumen) => (asignacion.motivo_cierre ? ESTADOS.CERRADA : estadoResumen);
+// Marca aparte del estado: la fila que se cerró por reasignación y la que recibió la reasignación.
+const esReasignada = (asignacion) => Boolean(asignacion.motivo_cierre || asignacion.id_asignacion_anterior);
+
 module.exports = {
   ESTADOS,
+  estadoOperativo,
+  esReasignada,
   resumenPorAsignacion,
   tiempoRespuestaHoras,
   compararFilas,

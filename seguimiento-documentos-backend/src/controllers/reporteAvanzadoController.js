@@ -11,9 +11,10 @@ const ArchivoRespuestaAsignacion = require('../models/ArchivoRespuestaAsignacion
 const EvaluacionAsignacion = require('../models/EvaluacionAsignacion');
 const Expediente = require('../models/Expediente');
 const Usuario = require('../models/Usuario');
+const UsuarioSisged = require('../models/UsuarioSisged');
 const Cargo = require('../models/Cargo');
 const { hoyLima, sumarDiasCalendario } = require('../utils/fechas');
-const { resumenPorAsignacion, tiempoRespuestaHoras, aLima, ESTADOS } = require('../services/estadoRespuestaService');
+const { resumenPorAsignacion, tiempoRespuestaHoras, aLima, ESTADOS, estadoOperativo, esReasignada } = require('../services/estadoRespuestaService');
 
 const DIAS_POR_VENCER = 5;
 
@@ -86,17 +87,13 @@ exports.productividad = async (req, res) => {
       const p = persona(a.id_usuario, a.get({ plain: true }).asignado);
       const r = resumen.get(a.id);
       p.asignaciones += 1;
-      // Reasignada: cerrada para su dueño anterior, con cumplimiento hasta su última respuesta.
-      if (a.motivo_cierre) {
-        p.cerradas += 1;
-        p.reasignadas += 1;
-      } else {
-        if (r.estado === ESTADOS.CERRADA) p.cerradas += 1;
-        if (r.estado === ESTADOS.OBSERVADA) p.observadas += 1;
-        if (r.estado === ESTADOS.SIN_RESPUESTA) p.sin_respuesta += 1;
-        const dias = diasEntre(vencimientoVigente(a), hoy);
-        if (r.estado !== ESTADOS.CERRADA && dias < 0) p.vencidas += 1;
-      }
+      const estado = estadoOperativo(a, r.estado);
+      if (esReasignada(a)) p.reasignadas += 1;
+      if (estado === ESTADOS.CERRADA) p.cerradas += 1;
+      if (estado === ESTADOS.OBSERVADA) p.observadas += 1;
+      if (estado === ESTADOS.SIN_RESPUESTA) p.sin_respuesta += 1;
+      const dias = diasEntre(vencimientoVigente(a), hoy);
+      if (estado !== ESTADOS.CERRADA && dias < 0) p.vencidas += 1;
       if (r.ultima_respuesta) p.tiempos.push(tiempoRespuestaHoras(a.fecha_asignacion, r.ultima_respuesta));
     });
 
@@ -395,7 +392,8 @@ exports.historialCut = async (req, res) => {
           fecha_asignacion: a.fecha_asignacion,
           plazo_atencion: a.plazo_atencion,
           vence: vencimientoVigente(a),
-          estado: a.motivo_cierre ? 'REASIGNADA' : a.estado ? 'ACTIVA' : 'INACTIVA',
+          estado: a.motivo_cierre ? 'CERRADA' : a.estado ? 'ACTIVA' : 'INACTIVA',
+          reasignada: esReasignada(a),
         };
       }),
       llamadas: llamadas.length,
@@ -415,13 +413,13 @@ exports.resumen = async (req, res) => {
 
     const asignaciones = await AsignacionExpediente.findAll({
       where: { estado: true, ...(rf ? { fecha_asignacion: rf } : {}) },
-      attributes: ['id', 'fecha_asignacion', 'fecha_vencimiento', 'fecha_vencimiento_prorroga', 'estado_prorroga', 'motivo_cierre'],
+      attributes: ['id', 'fecha_asignacion', 'fecha_vencimiento', 'fecha_vencimiento_prorroga', 'estado_prorroga', 'motivo_cierre', 'id_asignacion_anterior'],
     });
     const resumen = await resumenPorAsignacion(asignaciones.map((a) => a.id));
     // Reasignada = cerrada para su dueño anterior: cuenta como cerrada y nunca como vencida.
-    const cerradas = asignaciones.filter((a) => a.motivo_cierre || resumen.get(a.id).estado === ESTADOS.CERRADA).length;
-    const reasignadas = asignaciones.filter((a) => a.motivo_cierre).length;
-    const vencidas = asignaciones.filter((a) => !a.motivo_cierre && resumen.get(a.id).estado !== ESTADOS.CERRADA && diasEntre(vencimientoVigente(a), hoy) < 0).length;
+    const cerradas = asignaciones.filter((a) => estadoOperativo(a, resumen.get(a.id).estado) === ESTADOS.CERRADA).length;
+    const reasignadas = asignaciones.filter((a) => esReasignada(a)).length;
+    const vencidas = asignaciones.filter((a) => estadoOperativo(a, resumen.get(a.id).estado) !== ESTADOS.CERRADA && diasEntre(vencimientoVigente(a), hoy) < 0).length;
 
     const llamadasWhere = rfh ? { fecha_llamada: rfh } : {};
     const todosRegistros = await LlamadaAdministrado.findAll({ where: llamadasWhere, attributes: ['id', 'respondido', 'fecha_respuesta', 'tipo_atencion'], raw: true });
@@ -469,14 +467,15 @@ exports.miDesempeno = async (req, res) => {
     const resumen = await resumenPorAsignacion(asignaciones.map((a) => a.id));
     const filasAsignaciones = asignaciones.map((a) => {
       const r = resumen.get(a.id);
-      // Reasignada: cerrada para mí con mi última respuesta; se muestra como reasignada.
-      const cerrada = Boolean(a.motivo_cierre) || r.estado === ESTADOS.CERRADA;
+      const estado = estadoOperativo(a, r.estado);
+      const cerrada = estado === ESTADOS.CERRADA;
       const vence = vencimientoVigente(a);
       return {
         cut: a.cut,
         fecha_asignacion: a.fecha_asignacion,
         vence,
-        estado: a.motivo_cierre ? 'REASIGNADA' : r.estado,
+        estado,
+        reasignada: esReasignada(a),
         total_respuestas: r.total,
         tiempo_respuesta_horas: r.ultima_respuesta ? tiempoRespuestaHoras(a.fecha_asignacion, r.ultima_respuesta) : null,
         dias_restantes: cerrada ? null : diasEntre(vence, hoy),
@@ -579,6 +578,56 @@ exports.miDesempeno = async (req, res) => {
         };
       }),
     });
+  } catch (error) {
+    res.status(500).json({ mensaje: error.message });
+  }
+};
+
+// Usuarios de SISGED por periodo: por cada usuario con vigencias en el rango, todas esas vigencias
+// y el usuario SISGED actual (el de inicio más reciente).
+exports.usuariosSisged = async (req, res) => {
+  try {
+    const desde = String(req.query.desde || '');
+    const hasta = String(req.query.hasta || '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(desde) || !/^\d{4}-\d{2}-\d{2}$/.test(hasta)) {
+      return res.status(400).json({ mensaje: 'Indique el rango de fechas' });
+    }
+    if (desde > hasta) return res.status(400).json({ mensaje: 'La fecha inicial no puede ser mayor que la final' });
+
+    const usuarios = await Usuario.findAll({
+      attributes: ['id', 'usuario', 'nombre', 'apellido', 'perfil'],
+      order: [['apellido', 'ASC'], ['nombre', 'ASC']],
+      raw: true,
+    });
+    // Del más reciente al más antiguo: el primero de cada usuario es su usuario SISGED actual.
+    const registros = await UsuarioSisged.findAll({ order: [['fecha_inicio', 'DESC'], ['id', 'DESC']], raw: true });
+    const porUsuario = new Map();
+    registros.forEach((r) => {
+      if (!porUsuario.has(r.id_usuario)) porUsuario.set(r.id_usuario, []);
+      porUsuario.get(r.id_usuario).push(r);
+    });
+
+    const filas = [];
+    usuarios.forEach((u) => {
+      const todos = porUsuario.get(u.id) || [];
+      const delPeriodo = todos.filter((r) => r.fecha_inicio <= hasta && (!r.fecha_fin || r.fecha_fin >= desde));
+      if (delPeriodo.length === 0) return;
+      const actual = todos[0];
+      filas.push({
+        usuario: u.usuario,
+        nombre: `${u.nombre} ${u.apellido}`,
+        perfil: u.perfil,
+        usuarios_sisged_periodo: delPeriodo
+          .map((r) => `${r.usuario_sisged} (${r.fecha_inicio} a ${r.fecha_fin || 'sin fin'})`)
+          .join(' | '),
+        cantidad_periodo: delPeriodo.length,
+        usuario_sisged_actual: actual.usuario_sisged,
+        vigencia_actual: `${actual.fecha_inicio} a ${actual.fecha_fin || 'sin fin'}`,
+      });
+    });
+
+    filas.sort((a, b) => a.nombre.localeCompare(b.nombre, 'es', { sensitivity: 'base' }));
+    res.json({ filas, totales: { total: filas.length } });
   } catch (error) {
     res.status(500).json({ mensaje: error.message });
   }
