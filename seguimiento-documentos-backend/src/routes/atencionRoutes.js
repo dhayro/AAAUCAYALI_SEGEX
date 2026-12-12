@@ -47,6 +47,8 @@ router.get('/calendario/resumen', authenticateToken, controller.calendarioResume
 router.get('/llamadas/:id', authenticateToken, controller.obtenerLlamada);
 router.put('/llamadas/:id', authenticateToken, controller.actualizarLlamada);
 router.post('/llamadas/:id/anular', authenticateToken, controller.anularLlamada);
+// Campana: envía un aviso temporal al monitor para que suene con voz.
+router.post('/llamadas/:id/campana', authenticateToken, require('../controllers/vozController').enviarCampana);
 router.patch('/llamadas/:id/responsable', authenticateToken, controller.reasignarLlamada);
 router.post('/llamadas/:id/acciones', authenticateToken, controller.agregarAccion);
 

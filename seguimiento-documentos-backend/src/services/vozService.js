@@ -17,6 +17,7 @@ const CONFIG = {
 // Plantilla cerrada. Los datos llegan de la base y se limpian antes de leerlos.
 const limpiar = (valor, maximo) =>
   String(valor ?? '')
+    .replace(/<[^>]*>/g, ' ')
     .replace(/[^\p{L}\p{N}\s.,;:\-\/()]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim()
@@ -83,11 +84,10 @@ const podarCache = () => {
 const configurada = () => Boolean(CONFIG.python && CONFIG.modelo && fs.existsSync(CONFIG.modelo));
 
 // Devuelve la ruta absoluta del WAV para los datos de una llamada ya leídos de la base.
-const obtenerAudio = (datos) => {
+const audioDeTexto = (texto) => {
   if (!configurada()) {
     return Promise.reject(Object.assign(new Error('Voz no configurada'), { status: 503 }));
   }
-  const texto = construirTexto(datos);
   const clave = crypto.createHash('sha256').update(`${CONFIG.modelo}|${texto}`).digest('hex');
   const archivo = path.resolve(CONFIG.cacheDir, `${clave}.wav`);
   fs.mkdirSync(CONFIG.cacheDir, { recursive: true });
@@ -119,4 +119,6 @@ const obtenerAudio = (datos) => {
   return trabajo;
 };
 
-module.exports = { obtenerAudio, validarCodigo, construirTexto, configurada, CONFIG };
+const obtenerAudio = (datos) => audioDeTexto(construirTexto(datos));
+
+module.exports = { obtenerAudio, audioDeTexto, validarCodigo, construirTexto, limpiar, configurada, CONFIG };

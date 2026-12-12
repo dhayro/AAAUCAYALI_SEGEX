@@ -147,3 +147,36 @@ export const avisarNuevaLlamada = async (codigo: number): Promise<ResultadoSonid
     return reproducir("nueva");
   }
 };
+
+// Campana: aviso temporal del servidor. No respeta el enfriamiento de llamadas nuevas;
+// si llega otra campana mientras suena una, la interrumpe.
+const urlsCampana = new Map<number, string>();
+
+export const avisarCampana = async (idAviso: number): Promise<ResultadoSonido> => {
+  const prefs = leerPreferenciasSonido();
+  if (!prefs.activo) return "omitido";
+  if (prefs.silencioHasta && Date.now() < prefs.silencioHasta) return "omitido";
+  if (!soyLider()) return "omitido";
+  if (!contexto || contexto.state !== "running") return "bloqueado";
+  if (!prefs.voz) return reproducir("nueva");
+  try {
+    let url = urlsCampana.get(idAviso);
+    if (!url) {
+      const respuesta = await api.get(`/dashboard/monitor-llamadas/avisos/${idAviso}/voz`, { responseType: "blob", timeout: 30000 });
+      url = URL.createObjectURL(respuesta.data as Blob);
+      urlsCampana.set(idAviso, url);
+      if (urlsCampana.size > MAXIMO_VOCES_EN_MEMORIA) {
+        const [primera, urlPrimera] = urlsCampana.entries().next().value as [number, string];
+        URL.revokeObjectURL(urlPrimera);
+        urlsCampana.delete(primera);
+      }
+    }
+    vozEnCurso?.pause();
+    vozEnCurso = new Audio(url);
+    await vozEnCurso.play();
+    ultimoSonido = Date.now();
+    return "sonado";
+  } catch {
+    return reproducir("nueva");
+  }
+};

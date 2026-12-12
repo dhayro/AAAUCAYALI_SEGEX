@@ -23,6 +23,7 @@ import {
   reclamarLiderazgo,
   reproducir,
   avisarNuevaLlamada,
+  avisarCampana,
   intervaloLatido,
   type ResultadoSonido,
 } from "@/components/monitor/sonido";
@@ -234,6 +235,39 @@ export default function MonitorLlamadas() {
     const t = window.setInterval(() => setAhoraMs(Date.now()), 15000);
     return () => window.clearInterval(t);
   }, []);
+
+  // Campanas: avisos temporales enviados desde /llamadas. Se consultan cada 5 s.
+  const [campanas, setCampanas] = useState<{ id: number; texto: string }[]>([]);
+  const ultimaCampanaRef = useRef(0);
+  const campanasInicializadasRef = useRef(false);
+  useEffect(() => {
+    let vivo = true;
+    const consultar = async () => {
+      try {
+        const { data } = await api.get<{ avisos: { id: number; texto: string }[] }>("/dashboard/monitor-llamadas/avisos", {
+          params: { desde: ultimaCampanaRef.current },
+        });
+        if (!vivo) return;
+        const nuevos = data.avisos;
+        const primera = !campanasInicializadasRef.current;
+        campanasInicializadasRef.current = true;
+        if (nuevos.length === 0) return;
+        ultimaCampanaRef.current = nuevos[nuevos.length - 1].id;
+        // Al abrir la página no se repiten campanas que ya estaban pendientes.
+        if (primera) return;
+        setCampanas((previos) => [...[...nuevos].reverse(), ...previos].slice(0, 5));
+        avisarCampana(nuevos[nuevos.length - 1].id).then(registrarSonido);
+      } catch {
+        // Se reintenta en el siguiente ciclo.
+      }
+    };
+    consultar();
+    const t = window.setInterval(consultar, 5000);
+    return () => {
+      vivo = false;
+      window.clearInterval(t);
+    };
+  }, [registrarSonido]);
 
   // Liderazgo de sonido entre pestañas.
   useEffect(() => {
@@ -725,6 +759,25 @@ export default function MonitorLlamadas() {
         )}
       </div>
 
+      {campanas.length > 0 && (
+        <div className="mb-3 space-y-2" role="status" aria-live="polite">
+          {campanas.map((c) => (
+            <div
+              key={c.id}
+              className="flex items-start justify-between gap-3 rounded-xl border-2 border-amber-500 bg-amber-50 p-4 text-amber-900 dark:bg-amber-500/10 dark:text-amber-200"
+            >
+              <p className="text-base font-semibold">{c.texto}</p>
+              <button
+                type="button"
+                onClick={() => setCampanas((p) => p.filter((x) => x.id !== c.id))}
+                className="shrink-0 rounded-lg bg-white px-3 py-1 text-sm font-semibold text-amber-900 dark:bg-gray-800 dark:text-amber-200"
+              >
+                Cerrar
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
       <AvisosNuevas avisos={avisos} onAbrir={abrirDetalle} onCerrar={cerrarAviso} />
 
       <PanelAlertas

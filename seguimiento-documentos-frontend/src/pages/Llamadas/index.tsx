@@ -44,6 +44,16 @@ export default function Llamadas() {
   const [registrando, setRegistrando] = useState(false);
   const [detalleId, setDetalleId] = useState<number | null>(null);
   const [detalleAccion, setDetalleAccion] = useState<"editar" | undefined>(undefined);
+
+  // Campana: envía un aviso temporal al monitor para que suene con voz.
+  const enviarAlMonitor = async (id: number, cut: string) => {
+    try {
+      await api.post(`/atenciones/llamadas/${id}/campana`);
+      toast.success(`CUT ${cut} enviado al monitor`);
+    } catch (error: any) {
+      toast.error(error.response?.data?.mensaje || "No se pudo enviar al monitor");
+    }
+  };
   const [eliminarLlamada, setEliminarLlamada] = useState<{ id: number; cut: string } | null>(null);
   const [motivoEliminar, setMotivoEliminar] = useState("");
   const [eliminando, setEliminando] = useState(false);
@@ -299,6 +309,17 @@ export default function Llamadas() {
                               setDetalleAccion(undefined);
                               setDetalleId(l.id);
                             }}
+                          />
+                          <BotonAccion
+                            etiqueta="Enviar al monitor"
+                            icono={
+                              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
+                                <path d="M13.7 21a2 2 0 0 1-3.4 0" />
+                              </svg>
+                            }
+                            tono="primario"
+                            onClick={() => enviarAlMonitor(l.id, l.cut)}
                           />
                           {l.puede_eliminar && (
                             <BotonAccion

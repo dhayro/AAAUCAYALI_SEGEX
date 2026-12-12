@@ -40,5 +40,8 @@ router.get('/resumen', authenticateToken, controller.resumen);
 router.get('/monitor-llamadas', authenticateToken, controller.monitorLlamadas);
 // Audio (Piper, local) de un aviso de nueva llamada. Mismos permisos que el monitor.
 router.get('/monitor-llamadas/voz/:codigo', authenticateToken, require('../controllers/vozController').audioNuevaLlamada);
+// Campana: avisos temporales para el monitor (en memoria, expiran solos).
+router.get('/monitor-llamadas/avisos', authenticateToken, require('../controllers/vozController').avisosCampana);
+router.get('/monitor-llamadas/avisos/:id/voz', authenticateToken, require('../controllers/vozController').audioAvisoCampana);
 
 module.exports = router;
