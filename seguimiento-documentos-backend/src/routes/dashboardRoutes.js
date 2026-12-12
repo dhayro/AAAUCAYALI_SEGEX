@@ -38,5 +38,7 @@ router.get('/resumen', authenticateToken, controller.resumen);
  *         description: Resumen y lista de llamadas sin respuesta
  */
 router.get('/monitor-llamadas', authenticateToken, controller.monitorLlamadas);
+// Audio (Piper, local) de un aviso de nueva llamada. Mismos permisos que el monitor.
+router.get('/monitor-llamadas/voz/:codigo', authenticateToken, require('../controllers/vozController').audioNuevaLlamada);
 
 module.exports = router;

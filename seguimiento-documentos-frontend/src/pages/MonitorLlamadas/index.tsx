@@ -22,6 +22,7 @@ import {
   latirLiderazgo,
   reclamarLiderazgo,
   reproducir,
+  avisarNuevaLlamada,
   intervaloLatido,
   type ResultadoSonido,
 } from "@/components/monitor/sonido";
@@ -158,7 +159,8 @@ export default function MonitorLlamadas() {
         recientes.forEach((a) =>
           window.setTimeout(() => setAvisos((previos) => previos.filter((x) => x.clave !== a.clave)), DURACION_AVISO_MS)
         );
-        registrarSonido(reproducir("nueva"));
+        // Con voz activada se anuncia la llamada más reciente de este lote; si no, suena el tono.
+        avisarNuevaLlamada(nuevas[nuevas.length - 1].id).then(registrarSonido);
       }
 
       // 2) Alertas de vencimiento: cada situación de cada llamada se avisa una sola vez por navegador.
@@ -296,6 +298,8 @@ export default function MonitorLlamadas() {
   const estadoSonido: "activo" | "silenciado" | "bloqueado" =
     audioBloqueado || !audioActivo ? "bloqueado" : silenciado ? "silenciado" : "activo";
 
+  const alternarVoz = () => guardarPrefs({ ...prefs, voz: !prefs.voz });
+
   const alternarSonido = async () => {
     if (estadoSonido === "bloqueado") {
       const ok = await desbloquearAudio();
@@ -374,6 +378,20 @@ export default function MonitorLlamadas() {
           </div>
 
           <div className="mt-3 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-sonido-control
+              onClick={alternarVoz}
+              aria-pressed={prefs.voz}
+              title="Anuncia con voz las llamadas nuevas (requiere sonido activado)"
+              className={`min-h-12 rounded-xl px-4 text-base font-semibold ${
+                prefs.voz
+                  ? "bg-brand-600 text-white"
+                  : "bg-gray-200 text-gray-800 dark:bg-gray-700 dark:text-gray-100"
+              }`}
+            >
+              {prefs.voz ? "Voz activada" : "Voz desactivada"}
+            </button>
             <button
               type="button"
               data-sonido-control

@@ -4,6 +4,7 @@
 // - Un enfriamiento corto evita ráfagas; las alertas de vencida tienen prioridad sobre ese enfriamiento.
 
 import { leerPreferenciasSonido } from "./persistencia";
+import api from "@/utils/api";
 
 export type TipoSonido = "nueva" | "vencida" | "venceHoy" | "proxima";
 
@@ -102,4 +103,47 @@ export const reproducir = (tipo: TipoSonido): ResultadoSonido => {
     oscilador.stop(t0 + 0.32);
   });
   return "sonado";
+};
+
+// --- Voz neuronal del servidor (Piper) ---
+// Solo se piden frases predefinidas con un código numérico; el audio se guarda en memoria del navegador.
+const MAXIMO_VOCES_EN_MEMORIA = 40;
+const urlsVoz = new Map<number, string>();
+let vozEnCurso: HTMLAudioElement | null = null;
+
+const obtenerUrlVoz = async (codigo: number): Promise<string> => {
+  const existente = urlsVoz.get(codigo);
+  if (existente) return existente;
+  const respuesta = await api.get(`/dashboard/monitor-llamadas/voz/${codigo}`, { responseType: "blob", timeout: 20000 });
+  const url = URL.createObjectURL(respuesta.data as Blob);
+  urlsVoz.set(codigo, url);
+  if (urlsVoz.size > MAXIMO_VOCES_EN_MEMORIA) {
+    const [primera, urlPrimera] = urlsVoz.entries().next().value as [number, string];
+    URL.revokeObjectURL(urlPrimera);
+    urlsVoz.delete(primera);
+  }
+  return url;
+};
+
+// Aviso de llamada nueva: con voz si está activada; si está apagada o falla, usa el tono de siempre.
+export const avisarNuevaLlamada = async (codigo: number): Promise<ResultadoSonido> => {
+  const prefs = leerPreferenciasSonido();
+  if (!prefs.voz) return reproducir("nueva");
+  if (!prefs.activo) return "omitido";
+  if (prefs.silencioHasta && Date.now() < prefs.silencioHasta) return "omitido";
+  if (!soyLider()) return "omitido";
+  if (!contexto || contexto.state !== "running") return "bloqueado";
+  const ahora = Date.now();
+  if (ahora - ultimoSonido < ENFRIAMIENTO_MS) return "omitido";
+  ultimoSonido = ahora;
+  try {
+    const url = await obtenerUrlVoz(codigo);
+    vozEnCurso?.pause();
+    vozEnCurso = new Audio(url);
+    await vozEnCurso.play();
+    return "sonado";
+  } catch {
+    ultimoSonido = 0;
+    return reproducir("nueva");
+  }
 };

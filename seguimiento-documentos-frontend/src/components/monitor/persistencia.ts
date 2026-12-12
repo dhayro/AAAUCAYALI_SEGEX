@@ -9,6 +9,8 @@ const MAXIMO_RECUERDOS = 800;
 export interface PreferenciasSonido {
   activo: boolean;
   silencioHasta: number | null;
+  // Voz neuronal del servidor (Piper) para avisos de llamada nueva. Desactivada por defecto.
+  voz: boolean;
 }
 
 const leerJSON = <T>(clave: string, por_defecto: T): T => {
@@ -22,7 +24,7 @@ const leerJSON = <T>(clave: string, por_defecto: T): T => {
 
 export const leerPreferenciasSonido = (): PreferenciasSonido => {
   const prefs = leerJSON<Partial<PreferenciasSonido>>(CLAVE_PREFS, {});
-  return { activo: prefs.activo ?? true, silencioHasta: prefs.silencioHasta ?? null };
+  return { activo: prefs.activo ?? true, silencioHasta: prefs.silencioHasta ?? null, voz: prefs.voz ?? false };
 };
 
 export const guardarPreferenciasSonido = (prefs: PreferenciasSonido) =>
