@@ -22,7 +22,6 @@ import {
   latirLiderazgo,
   reclamarLiderazgo,
   avisarNuevaLlamada,
-  avisarCampana,
   avisarAlertaVoz,
   intervaloLatido,
   type ResultadoSonido,
@@ -237,15 +236,15 @@ export default function MonitorLlamadas() {
     return () => window.clearInterval(t);
   }, []);
 
-  // Campanas: avisos temporales enviados desde /llamadas. Se consultan cada 5 s.
-  const [campanas, setCampanas] = useState<{ id: number; texto: string }[]>([]);
+  // Campanas: avisos enviados desde /llamadas. Se muestran como una llamada nueva y se consultan cada 5 s.
   const ultimaCampanaRef = useRef(0);
   const campanasInicializadasRef = useRef(false);
+  const quitarAviso = useCallback((clave: string) => setAvisos((p) => p.filter((x) => x.clave !== clave)), []);
   useEffect(() => {
     let vivo = true;
     const consultar = async () => {
       try {
-        const { data } = await api.get<{ avisos: { id: number; texto: string }[] }>("/dashboard/monitor-llamadas/avisos", {
+        const { data } = await api.get<{ avisos: { id: number; llamada: LlamadaBase }[] }>("/dashboard/monitor-llamadas/avisos", {
           params: { desde: ultimaCampanaRef.current },
         });
         if (!vivo) return;
@@ -256,8 +255,19 @@ export default function MonitorLlamadas() {
         ultimaCampanaRef.current = nuevos[nuevos.length - 1].id;
         // Al abrir la página no se repiten campanas que ya estaban pendientes.
         if (primera) return;
-        setCampanas((previos) => [...[...nuevos].reverse(), ...previos].slice(0, 5));
-        avisarCampana(nuevos[nuevos.length - 1].id).then(registrarSonido);
+        setAvisos((previos) =>
+          [...previos, ...nuevos.map((a) => ({ clave: `campana-${a.id}`, llamada: a.llamada }))].slice(-MAXIMO_AVISOS_SIMULTANEOS)
+        );
+        // Cada aviso entra en la cola de voz (misma voz que una llamada nueva) y su tarjeta sale al terminar de leerse.
+        for (const aviso of nuevos) {
+          const clave = `campana-${aviso.id}`;
+          avisarNuevaLlamada(aviso.llamada.id).then((resultado) => {
+            registrarSonido(resultado);
+            const conVoz = leerPreferenciasSonido().voz;
+            if (resultado === "sonado" && conVoz) quitarAviso(clave);
+            else window.setTimeout(() => quitarAviso(clave), DURACION_AVISO_MS);
+          });
+        }
       } catch {
         // Se reintenta en el siguiente ciclo.
       }
@@ -268,7 +278,7 @@ export default function MonitorLlamadas() {
       vivo = false;
       window.clearInterval(t);
     };
-  }, [registrarSonido]);
+  }, [registrarSonido, quitarAviso]);
 
   // Liderazgo de sonido entre pestañas.
   useEffect(() => {
@@ -760,25 +770,6 @@ export default function MonitorLlamadas() {
         )}
       </div>
 
-      {campanas.length > 0 && (
-        <div className="fixed right-4 top-24 z-50 w-[min(28rem,calc(100vw-2rem))] space-y-2" role="status" aria-live="polite">
-          {campanas.map((c) => (
-            <div
-              key={c.id}
-              className="flex items-start justify-between gap-3 rounded-xl border-2 border-amber-500 bg-amber-50 p-4 text-amber-900 shadow-xl dark:bg-gray-900 dark:text-amber-200"
-            >
-              <p className="text-base font-semibold">{c.texto}</p>
-              <button
-                type="button"
-                onClick={() => setCampanas((p) => p.filter((x) => x.id !== c.id))}
-                className="shrink-0 rounded-lg bg-white px-3 py-1 text-sm font-semibold text-amber-900 dark:bg-gray-800 dark:text-amber-200"
-              >
-                Cerrar
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
       <AvisosNuevas avisos={avisos} onAbrir={abrirDetalle} onCerrar={cerrarAviso} />
 
       <PanelAlertas

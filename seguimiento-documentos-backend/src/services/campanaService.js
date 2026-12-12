@@ -52,11 +52,33 @@ const depurar = () => {
   while (avisos.length > MAXIMO) avisos.shift();
 };
 
+// Misma forma que una llamada nueva del monitor, para mostrar la misma tarjeta y leer la misma voz.
+const aLima = (valor) => {
+  if (!valor) return null;
+  return new Date(new Date(valor).getTime() - 5 * 3600000).toISOString().replace('T', ' ').slice(0, 19);
+};
+
+const llamadaComoMonitor = (llamada, responsable) => {
+  const hoy = hoyLima();
+  return {
+    id: llamada.id,
+    cut: llamada.cut,
+    nombre_llamante: llamada.nombre_llamante,
+    tipo_atencion: llamada.tipo_atencion,
+    fecha_llamada: aLima(llamada.fecha_llamada),
+    fecha_respuesta: llamada.fecha_respuesta,
+    dias: llamada.fecha_respuesta ? diasDesde(llamada.fecha_respuesta, hoy) : null,
+    situacion: situacionDe(llamada.fecha_respuesta, hoy),
+    responsable: responsable ? { id: responsable.id, nombre: responsable.nombre, apellido: responsable.apellido } : null,
+    fecha_registro: aLima(llamada.fecha_llamada),
+  };
+};
+
 const publicar = (llamada, responsable) => {
   depurar();
   const aviso = {
     id: ++secuencia,
-    texto: construirTextoCampana(llamada, responsable),
+    llamada: llamadaComoMonitor(llamada, responsable),
     creado: Date.now(),
     expira: Date.now() + DURACION_MS,
   };
@@ -67,12 +89,7 @@ const publicar = (llamada, responsable) => {
 // Avisos publicados después del id indicado (para que el monitor solo reciba los nuevos).
 const desde = (id) => {
   depurar();
-  return avisos.filter((a) => a.id > id).map(({ id: i, texto, creado }) => ({ id: i, texto, creado }));
+  return avisos.filter((a) => a.id > id).map(({ id: i, llamada, creado }) => ({ id: i, llamada, creado }));
 };
 
-const buscar = (id) => {
-  depurar();
-  return avisos.find((a) => a.id === id) || null;
-};
-
-module.exports = { publicar, desde, buscar, construirTextoCampana, DURACION_MS };
+module.exports = { publicar, desde, construirTextoCampana, DURACION_MS };

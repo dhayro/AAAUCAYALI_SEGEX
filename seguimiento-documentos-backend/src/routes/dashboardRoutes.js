@@ -44,6 +44,5 @@ router.get('/monitor-llamadas/voz/:codigo', authenticateToken, require('../contr
 // Alerta de plazo con voz (vencida, vence hoy, próxima).
 router.get('/monitor-llamadas/alerta/:id/voz', authenticateToken, require('../controllers/vozController').audioAlertaPlazo);
 router.get('/monitor-llamadas/avisos', authenticateToken, require('../controllers/vozController').avisosCampana);
-router.get('/monitor-llamadas/avisos/:id/voz', authenticateToken, require('../controllers/vozController').audioAvisoCampana);
 
 module.exports = router;

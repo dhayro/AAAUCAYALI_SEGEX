@@ -76,7 +76,8 @@ export const soyLider = () => {
 
 export const intervaloLatido = LATIDO_MS;
 
-export type ResultadoSonido = "sonado" | "omitido" | "bloqueado";
+// "sonado": se oyó el aviso completo. "respaldo": la voz falló y sonó solo el tono (no se leyó el aviso).
+export type ResultadoSonido = "sonado" | "omitido" | "bloqueado" | "respaldo";
 
 export const reproducir = (tipo: TipoSonido): ResultadoSonido => {
   const prefs = leerPreferenciasSonido();
@@ -107,108 +108,80 @@ export const reproducir = (tipo: TipoSonido): ResultadoSonido => {
 
 // --- Voz neuronal del servidor (Piper) ---
 // Solo se piden frases predefinidas con un código numérico; el audio se guarda en memoria del navegador.
+// Cada aviso de voz (llamada nueva, campana, alerta) entra en una cola: suena uno a la vez, en orden,
+// y no interrumpe al que está sonando. Su promesa se resuelve cuando el audio termina de sonar.
 const MAXIMO_VOCES_EN_MEMORIA = 40;
 const urlsVoz = new Map<number, string>();
-let vozEnCurso: HTMLAudioElement | null = null;
+const urlsAlerta = new Map<number, string>();
+let colaVoz: Promise<unknown> = Promise.resolve();
 
-const obtenerUrlVoz = async (codigo: number): Promise<string> => {
-  const existente = urlsVoz.get(codigo);
+const encolarVoz = <T>(tarea: () => Promise<T>): Promise<T> => {
+  const turno = colaVoz.then(tarea);
+  colaVoz = turno.catch(() => undefined);
+  return turno;
+};
+
+const obtenerUrlCacheada = async (cache: Map<number, string>, id: number, ruta: string): Promise<string> => {
+  const existente = cache.get(id);
   if (existente) return existente;
-  const respuesta = await api.get(`/dashboard/monitor-llamadas/voz/${codigo}`, { responseType: "blob", timeout: 20000 });
+  const respuesta = await api.get(ruta, { responseType: "blob", timeout: 30000 });
   const url = URL.createObjectURL(respuesta.data as Blob);
-  urlsVoz.set(codigo, url);
-  if (urlsVoz.size > MAXIMO_VOCES_EN_MEMORIA) {
-    const [primera, urlPrimera] = urlsVoz.entries().next().value as [number, string];
+  cache.set(id, url);
+  if (cache.size > MAXIMO_VOCES_EN_MEMORIA) {
+    const [primera, urlPrimera] = cache.entries().next().value as [number, string];
     URL.revokeObjectURL(urlPrimera);
-    urlsVoz.delete(primera);
+    cache.delete(primera);
   }
   return url;
 };
 
-// Aviso de llamada nueva: con voz si está activada; si está apagada o falla, usa el tono de siempre.
-export const avisarNuevaLlamada = async (codigo: number): Promise<ResultadoSonido> => {
+// Reproduce el audio hasta el final. Rechaza si el navegador no lo deja sonar.
+const sonarHastaTerminar = (url: string): Promise<void> =>
+  new Promise<void>((resolver, rechazar) => {
+    const audio = new Audio(url);
+    audio.onended = () => resolver();
+    audio.onerror = () => rechazar(new Error("audio"));
+    audio.play().catch(rechazar);
+  });
+
+// Si la voz falla, suena el tono de respaldo de ese tipo de aviso.
+const sonarVoz = (obtenerUrl: () => Promise<string>, tipoRespaldo: TipoSonido): Promise<ResultadoSonido> =>
+  encolarVoz(async (): Promise<ResultadoSonido> => {
+    try {
+      const url = await obtenerUrl();
+      await sonarHastaTerminar(url);
+      return "sonado";
+    } catch {
+      const tono = reproducir(tipoRespaldo);
+      return tono === "sonado" ? "respaldo" : tono;
+    }
+  });
+
+// Comprobaciones previas a encolar. Devuelve null si se puede sonar.
+const bloqueoSonido = (): ResultadoSonido | null => {
   const prefs = leerPreferenciasSonido();
-  if (!prefs.voz) return reproducir("nueva");
   if (!prefs.activo) return "omitido";
   if (prefs.silencioHasta && Date.now() < prefs.silencioHasta) return "omitido";
   if (!soyLider()) return "omitido";
   if (!contexto || contexto.state !== "running") return "bloqueado";
-  const ahora = Date.now();
-  if (ahora - ultimoSonido < ENFRIAMIENTO_MS) return "omitido";
-  ultimoSonido = ahora;
-  try {
-    const url = await obtenerUrlVoz(codigo);
-    vozEnCurso?.pause();
-    vozEnCurso = new Audio(url);
-    await vozEnCurso.play();
-    return "sonado";
-  } catch {
-    ultimoSonido = 0;
-    return reproducir("nueva");
-  }
+  return null;
 };
 
-// Campana: aviso temporal del servidor. No respeta el enfriamiento de llamadas nuevas;
-// si llega otra campana mientras suena una, la interrumpe.
-const urlsCampana = new Map<number, string>();
-
-export const avisarCampana = async (idAviso: number): Promise<ResultadoSonido> => {
-  const prefs = leerPreferenciasSonido();
-  if (!prefs.activo) return "omitido";
-  if (prefs.silencioHasta && Date.now() < prefs.silencioHasta) return "omitido";
-  if (!soyLider()) return "omitido";
-  if (!contexto || contexto.state !== "running") return "bloqueado";
-  if (!prefs.voz) return reproducir("nueva");
-  try {
-    let url = urlsCampana.get(idAviso);
-    if (!url) {
-      const respuesta = await api.get(`/dashboard/monitor-llamadas/avisos/${idAviso}/voz`, { responseType: "blob", timeout: 30000 });
-      url = URL.createObjectURL(respuesta.data as Blob);
-      urlsCampana.set(idAviso, url);
-      if (urlsCampana.size > MAXIMO_VOCES_EN_MEMORIA) {
-        const [primera, urlPrimera] = urlsCampana.entries().next().value as [number, string];
-        URL.revokeObjectURL(urlPrimera);
-        urlsCampana.delete(primera);
-      }
-    }
-    vozEnCurso?.pause();
-    vozEnCurso = new Audio(url);
-    await vozEnCurso.play();
-    ultimoSonido = Date.now();
-    return "sonado";
-  } catch {
-    return reproducir("nueva");
-  }
+// Aviso de llamada nueva: con voz si está activada; si está apagada o falla, usa el tono de siempre.
+export const avisarNuevaLlamada = async (codigo: number): Promise<ResultadoSonido> => {
+  if (!leerPreferenciasSonido().voz) return reproducir("nueva");
+  const bloqueo = bloqueoSonido();
+  if (bloqueo) return bloqueo;
+  return sonarVoz(() => obtenerUrlCacheada(urlsVoz, codigo, `/dashboard/monitor-llamadas/voz/${codigo}`), "nueva");
 };
 
 // Alerta de plazo con voz (vencida, vence hoy, próxima). Si la voz está apagada, suena el tono de esa alerta.
-const urlsAlerta = new Map<number, string>();
-
 export const avisarAlertaVoz = async (idLlamada: number, tipo: TipoSonido): Promise<ResultadoSonido> => {
-  const prefs = leerPreferenciasSonido();
-  if (!prefs.activo) return "omitido";
-  if (prefs.silencioHasta && Date.now() < prefs.silencioHasta) return "omitido";
-  if (!soyLider()) return "omitido";
-  if (!contexto || contexto.state !== "running") return "bloqueado";
-  if (!prefs.voz) return reproducir(tipo);
-  try {
-    let url = urlsAlerta.get(idLlamada);
-    if (!url) {
-      const respuesta = await api.get(`/dashboard/monitor-llamadas/alerta/${idLlamada}/voz`, { responseType: "blob", timeout: 30000 });
-      url = URL.createObjectURL(respuesta.data as Blob);
-      urlsAlerta.set(idLlamada, url);
-      if (urlsAlerta.size > MAXIMO_VOCES_EN_MEMORIA) {
-        const [primera, urlPrimera] = urlsAlerta.entries().next().value as [number, string];
-        URL.revokeObjectURL(urlPrimera);
-        urlsAlerta.delete(primera);
-      }
-    }
-    vozEnCurso?.pause();
-    vozEnCurso = new Audio(url);
-    await vozEnCurso.play();
-    ultimoSonido = Date.now();
-    return "sonado";
-  } catch {
-    return reproducir(tipo);
-  }
+  if (!leerPreferenciasSonido().voz) return reproducir(tipo);
+  const bloqueo = bloqueoSonido();
+  if (bloqueo) return bloqueo;
+  return sonarVoz(
+    () => obtenerUrlCacheada(urlsAlerta, idLlamada, `/dashboard/monitor-llamadas/alerta/${idLlamada}/voz`),
+    tipo,
+  );
 };

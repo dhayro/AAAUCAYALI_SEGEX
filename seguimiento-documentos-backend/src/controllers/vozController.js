@@ -43,7 +43,7 @@ exports.enviarCampana = async (req, res) => {
   const id = vozService.validarCodigo(req.params.id);
   if (!id) return res.status(400).json({ mensaje: 'Identificador de llamada inválido' });
   try {
-    const llamada = await LlamadaAdministrado.findByPk(id, { attributes: ['id', 'cut', 'motivo', 'fecha_llamada', 'fecha_respuesta', 'respondido'], include: INCLUDE_RESPONSABLE });
+    const llamada = await LlamadaAdministrado.findByPk(id, { attributes: ['id', 'cut', 'nombre_llamante', 'tipo_atencion', 'motivo', 'fecha_llamada', 'fecha_respuesta', 'respondido'], include: INCLUDE_RESPONSABLE });
     if (!llamada) return res.status(404).json({ mensaje: 'Llamada no encontrada' });
     const aviso = campanaService.publicar(llamada.get({ plain: true }), llamada.responsable);
     res.status(201).json({ id: aviso.id, mensaje: 'Enviada al monitor' });
@@ -78,13 +78,3 @@ exports.audioAlertaPlazo = async (req, res) => {
 };
 
 // GET /api/dashboard/monitor-llamadas/avisos/:id/voz (requiere sesión)
-exports.audioAvisoCampana = async (req, res) => {
-  const id = vozService.validarCodigo(req.params.id);
-  const aviso = id && campanaService.buscar(id);
-  if (!aviso) return res.status(404).json({ mensaje: 'Aviso no disponible' });
-  try {
-    await enviarArchivo(aviso.texto, res);
-  } catch (error) {
-    errorVoz(res, error);
-  }
-};
