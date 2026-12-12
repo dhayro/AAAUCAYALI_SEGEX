@@ -14,8 +14,22 @@ const CONFIG = {
   maxArchivos: Number(process.env.VOZ_CACHE_MAX) || 500,
 };
 
-// Catálogo cerrado: la única plantilla permitida.
-const construirTexto = (codigo) => `Nueva llamada registrada. Código de llamada ${codigo}.`;
+// Plantilla cerrada. Los datos llegan de la base y se limpian antes de leerlos.
+const limpiar = (valor, maximo) =>
+  String(valor ?? '')
+    .replace(/[^\p{L}\p{N}\s.,;:\-\/()]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maximo);
+
+// datos: { cut, asignado, motivo } — asignado es el nombre del responsable (no quien llama).
+const construirTexto = ({ cut, asignado, motivo }) => {
+  const cutLimpio = limpiar(cut, 40) || 'sin CUT';
+  const asignadoLimpio = limpiar(asignado, 80);
+  const motivoLimpio = limpiar(motivo, 200) || 'sin motivo';
+  const parteAsignada = asignadoLimpio ? `Asignada a ${asignadoLimpio}.` : 'Sin responsable asignado.';
+  return `Nueva llamada registrada. CUT ${cutLimpio}. ${parteAsignada} Motivo: ${motivoLimpio}.`;
+};
 
 // Acepta solo enteros positivos de hasta 9 cifras.
 const validarCodigo = (raw) => {
@@ -68,12 +82,12 @@ const podarCache = () => {
 
 const configurada = () => Boolean(CONFIG.python && CONFIG.modelo && fs.existsSync(CONFIG.modelo));
 
-// Devuelve la ruta absoluta del WAV para un código ya validado.
-const obtenerAudio = (codigo) => {
+// Devuelve la ruta absoluta del WAV para los datos de una llamada ya leídos de la base.
+const obtenerAudio = (datos) => {
   if (!configurada()) {
     return Promise.reject(Object.assign(new Error('Voz no configurada'), { status: 503 }));
   }
-  const texto = construirTexto(codigo);
+  const texto = construirTexto(datos);
   const clave = crypto.createHash('sha256').update(`${CONFIG.modelo}|${texto}`).digest('hex');
   const archivo = path.resolve(CONFIG.cacheDir, `${clave}.wav`);
   fs.mkdirSync(CONFIG.cacheDir, { recursive: true });

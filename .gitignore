@@ -404,3 +404,6 @@ FodyWeavers.xsd
 
 # JetBrains Rider
 *.sln.iml
+
+# Voz (Piper): caché de audios generados. Contiene textos de llamadas; no versionar.
+seguimiento-documentos-backend/cache-voz/
